@@ -1,3 +1,5 @@
+<img src="./logo.png" alt="Logo" width="200" />  
+
 # Anthropic & Claude Code — Study Reference Template
 
 > A personal reference guide covering Claude Code project structure, tooling, configuration, and key concepts for AI-assisted development.
