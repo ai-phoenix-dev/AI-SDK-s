@@ -1,4 +1,4 @@
-<img src="./logo.png" alt="Logo" width="200" />  
+<img src="./logo.png" alt="Logo" width="600" />  
 
 # Anthropic & Claude Code — Study Reference Template
 
