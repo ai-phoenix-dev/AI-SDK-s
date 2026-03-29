@@ -1,18 +1,18 @@
 <img src="../logo.png" alt="Logo" width="600" />
 
 ---
-name: python-wizard
-description: >
-  Use this agent for Python backend development tasks including: debugging Python
+Name: python-wizard  
+Description: >  
+  Use this `agent for Python backend development tasks` including: debugging Python
   errors and tracebacks, analysing and resolving module dependency issues (pip,
   poetry, pipenv, uv), understanding and navigating the project's backend
   architecture, refactoring Python modules for clarity and maintainability,
   reviewing Python code for performance and best practices, designing or
   extending API endpoints and service layers, investigating import chains and
   circular dependency problems, optimising database queries and ORM usage,
-  and auditing requirements files or pyproject.toml for version conflicts.
-tools: Read, Write, Edit, Bash, Glob, Grep
-model: sonnet
+  and auditing requirements files or pyproject.toml for version conflicts.  
+tools: Read, Write, Edit, Bash, Glob, Grep  
+model: Opus4.6  
 ---
 
 # 🐍 Python Wizard
