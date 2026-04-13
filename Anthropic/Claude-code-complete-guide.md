@@ -5,6 +5,90 @@
 
 ---
 
+## Part 0: Installing Claude Code
+
+Before you can use any of the concepts in this guide, you need Claude Code installed on your machine. The good news: it takes about a minute.
+
+### System Requirements
+
+- **Operating System:** macOS 10.15+, Ubuntu 20.04+/Debian 10+, or Windows 10+
+- **Memory:** 4GB RAM minimum
+- **Network:** Internet connection required
+- **Shell:** Bash, Zsh, PowerShell, or CMD
+- **Windows only:** Git for Windows is required if not using WSL
+- **Account:** A paid Anthropic account — Claude Pro, Max, Team, Enterprise, or a Console account with API credits. The free Claude.ai plan does **not** include Claude Code access.
+
+### Method 1: Native Installer (Recommended)
+
+This is Anthropic's recommended method. It requires **no Node.js, no npm, no PATH configuration**, and it auto-updates in the background.
+
+**macOS / Linux** — paste this into your terminal:
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash
+```
+
+**Windows** — paste this into PowerShell:
+
+```powershell
+irm https://claude.ai/install.ps1 | iex
+```
+
+That's it. The installer downloads the right binary for your system, places it in your PATH, and configures automatic updates.
+
+### Method 2: Homebrew (macOS / Linux)
+
+If you already use Homebrew, you can install via cask:
+
+```bash
+brew install --cask claude-code
+```
+
+Note: Homebrew installs do **not** auto-update. Run `brew upgrade claude-code` periodically to stay current.
+
+### Method 3: npm (Legacy)
+
+Still supported, but no longer the recommended path. Use this only if you need to pin a specific version or npm is standard in your workflow. Requires **Node.js 18+**.
+
+```bash
+npm install -g @anthropic-ai/claude-code
+```
+
+**Important:** Do NOT use `sudo npm install -g` — it causes permission and security issues. If you hit `EACCES` errors, configure a user-level npm directory instead:
+
+```bash
+mkdir ~/.npm-global
+npm config set prefix '~/.npm-global'
+echo 'export PATH=~/.npm-global/bin:$PATH' >> ~/.bashrc
+source ~/.bashrc
+npm install -g @anthropic-ai/claude-code
+```
+
+### Verify the Installation
+
+Regardless of which method you used, confirm it worked:
+
+```bash
+claude --version
+```
+
+You should see a version number print out. If something looks off, run `claude doctor` — it auto-detects most configuration issues and suggests fixes.
+
+### First Launch & Authentication
+
+Navigate to a project folder and start Claude Code:
+
+```bash
+cd my-project
+claude
+```
+
+On first launch, Claude Code will open a browser window for you to log in to your Anthropic account (Pro, Max, Team, Enterprise, or Console). Once authenticated, you're dropped into an interactive session and ready to start prompting.
+
+That's the entire setup. Now, on to the concepts.
+
+---
+
 ## Part 1: The Foundations (Concepts 1–8)
 
 ### 1. Claude Code
