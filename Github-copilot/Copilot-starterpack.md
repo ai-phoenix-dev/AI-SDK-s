@@ -365,6 +365,7 @@ Slash commands are **predictable, repeatable shortcuts** that don't consume prem
 | `/exit`, `/quit` | End the Copilot CLI session cleanly |
 | `/session`, `/usage` | Display session stats: ID, duration, premium requests used, code changes |
 | `/resume` | Resume a previous interactive session with saved context |
+| `/keep-alive` | Keep your machine awake during long-running tasks |
 
 ---
 
@@ -390,6 +391,7 @@ Slash commands are **predictable, repeatable shortcuts** that don't consume prem
 | `/reset-allowed-tools` | Reset tool permissions to a clean slate |
 | `/init` | Analyze codebase and generate/update `.github/copilot-instructions.md` |
 | `/experimental on` | Enable experimental feature flags |
+| `/update` | Update Copilot CLI to the latest version |
 
 ---
 
@@ -400,6 +402,7 @@ Slash commands are **predictable, repeatable shortcuts** that don't consume prem
 | `/agent` | Select a custom Copilot agent |
 | `/delegate <prompt>` | Kick off an AI-generated pull request from the CLI |
 | `/share [file\|gist] [path]` | Export the session as markdown (file or GitHub Gist) |
+| `/remote` | 🆕 Enable remote control — stream session to GitHub web/mobile |
 | `/mcp [show\|add\|edit\|delete\|disable\|enable]` | Manage MCP server configurations |
 | `/mcp auth <server-name>` | Trigger a fresh OAuth flow for an MCP server |
 
@@ -454,6 +457,66 @@ Slash commands are **predictable, repeatable shortcuts** that don't consume prem
 
 ### Why it matters
 The CLI is the **same agentic engine** exposed through the SDK. If you understand the CLI and its slash commands, you understand the SDK's core behavior.
+
+---
+
+### 🌍 NEW: Remote CLI Sessions (Public Preview — April 13, 2026)
+
+> 🔥 **Hot off the press:** Copilot CLI is **no longer a purely local experience.** You can now monitor and steer a running CLI session from **GitHub on the web or the GitHub Mobile apps.**
+
+This is a huge shift — it turns the CLI into a **portable, multi-device agent** you can continue from anywhere.
+
+#### 🚀 How it works
+
+1. Start a session with `copilot --remote` (or enable mid-session with `/remote`)
+2. The CLI displays a **link + QR code**
+3. Scan or open it on **web or mobile** (iOS TestFlight / Google Play beta)
+4. Your CLI activity **streams to GitHub in real time**
+5. Actions stay in sync across both devices — steer from either side
+
+#### ✅ What you can do remotely
+
+- 💬 **Send mid-session steering messages** to the running agent
+- ➕ Queue new messages to keep the agent going after its current turn
+- 📋 **Review and modify plans** before implementation begins
+- 🔄 Switch between **plan, interactive, and autopilot** modes
+- 🛑 Stop a session entirely
+- ✅ Approve or deny **permission requests** using your existing CLI settings
+- ❓ Respond to `ask_user` tool prompts from Copilot
+
+#### 🔐 Privacy & Scope
+- Each remote session is **private** — only visible to the user who started it
+- Requires the working directory to be a **GitHub repository**
+- Business / Enterprise users: admin must enable **remote control + CLI policies** first
+
+#### 💡 Getting Started Tips
+
+```bash
+# Update to latest CLI
+/update
+
+# Start a remote session
+copilot --remote
+
+# Or enable remote on an active session
+/remote
+
+# Keep your machine awake during long tasks
+/keep-alive
+```
+
+#### 📱 Mobile Access
+- **Android:** [Beta on Google Play](https://play.google.com/apps/testing/com.github.android)
+- **iOS:** [TestFlight](https://testflight.apple.com/join/NLskzwi5)
+
+#### 🎯 Why This Is Huge for AI Engineers
+- 🏃 **Kick off long tasks locally, monitor from your phone** while you grab coffee or commute
+- 🤝 **Async collaboration** — check agent progress without being at your machine
+- 🌐 **Multi-device workflows** — start from laptop, steer from mobile, review on web
+- 🔄 **Bridges CLI and cloud agent UX** — local power + remote accessibility
+- 💼 **Real productivity unlock** for agentic workflows that take minutes or hours
+
+> 📖 [Full Announcement](https://github.blog/changelog/2026-04-13-remote-control-cli-sessions-on-web-and-mobile-in-public-preview/) | [Remote Control Docs](https://docs.github.com/copilot/how-tos/copilot-cli/steer-remotely)
 
 ---
 
