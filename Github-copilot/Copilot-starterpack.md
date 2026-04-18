@@ -334,10 +334,126 @@ copilot
 
 # Send a one-off prompt
 copilot "Refactor the auth module to use async/await"
+
+# Bootstrap a project with Copilot instructions
+copilot init
+
+# Run with auto-approval for trusted workflows
+copilot --allow-all     # or --yolo
+```
+
+### 💡 Pro Tips
+
+- **`!` prefix** — Run shell commands directly without calling the model (e.g. `!ls -la`)
+- **`Ctrl+T`** — Toggle showing/hiding the model's reasoning process
+- **`--resume`** — Resume a previous session with saved context
+- **`?`** — Type `?` in the prompt for help
+
+### 🎛️ Copilot CLI Slash Commands
+
+Slash commands are **predictable, repeatable shortcuts** that don't consume premium request quota. Type `/` in an interactive session to see all available commands.
+
+> 💡 **Start with three:** `/clear`, `/cwd`, and `/model` — they give you instant control over context, scope, and output quality.
+
+---
+
+#### 📦 Session Management
+
+| Command | What It Does |
+|---------|-------------|
+| `/clear` | Delete the current session's conversation history — useful for switching tasks or resetting context |
+| `/exit`, `/quit` | End the Copilot CLI session cleanly |
+| `/session`, `/usage` | Display session stats: ID, duration, premium requests used, code changes |
+| `/resume` | Resume a previous interactive session with saved context |
+
+---
+
+#### 📁 Directory & File Access
+
+| Command | What It Does |
+|---------|-------------|
+| `/add-dir <directory>` | Grant Copilot access to a specific directory (creates an audit trail) |
+| `/list-dirs` | Show all directories Copilot is allowed to access |
+| `/list-files` | Browse files within allowed directories |
+| `/cwd [directory]` | Show or change the current working directory |
+| `/cd [directory]` | Alias for `/cwd` |
+
+---
+
+#### ⚙️ Configuration
+
+| Command | What It Does |
+|---------|-------------|
+| `/model [model]` | Switch the AI model (opens interactive picker if no model specified) |
+| `/theme [show\|set\|list] [auto\|dark\|light]` | Configure terminal theme |
+| `/terminal-setup` | Enable multiline input support |
+| `/reset-allowed-tools` | Reset tool permissions to a clean slate |
+| `/init` | Analyze codebase and generate/update `.github/copilot-instructions.md` |
+| `/experimental on` | Enable experimental feature flags |
+
+---
+
+#### 🌐 External Services & Collaboration
+
+| Command | What It Does |
+|---------|-------------|
+| `/agent` | Select a custom Copilot agent |
+| `/delegate <prompt>` | Kick off an AI-generated pull request from the CLI |
+| `/share [file\|gist] [path]` | Export the session as markdown (file or GitHub Gist) |
+| `/mcp [show\|add\|edit\|delete\|disable\|enable]` | Manage MCP server configurations |
+| `/mcp auth <server-name>` | Trigger a fresh OAuth flow for an MCP server |
+
+---
+
+#### 👤 Authentication & Users
+
+| Command | What It Does |
+|---------|-------------|
+| `/login` | Sign in to GitHub Copilot |
+| `/logout` | Sign out of Copilot |
+| `/user show` | Show the current authenticated user |
+| `/user list` | Display all authenticated users |
+| `/user switch` | Switch between authenticated GitHub accounts |
+
+---
+
+#### 🆘 Help & Feedback
+
+| Command | What It Does |
+|---------|-------------|
+| `/help` | Show all available commands and shortcuts |
+| `/feedback` | Submit feedback — bug report, feature request, or survey |
+
+---
+
+### 🎯 Common Workflow Patterns
+
+**Starting a new project:**
+```
+/init                     → Generate copilot-instructions.md
+/add-dir ./src            → Scope access
+/model Claude Sonnet 4.6  → Pick your model
+```
+
+**Team handoff / documentation:**
+```
+/usage                    → Check session stats
+/share file ~/Desktop     → Export session as markdown
+```
+
+**Switching contexts:**
+```
+/clear                    → Wipe conversation history
+/cwd ~/projects/new-app   → Move to new project
+```
+
+**Automation / PR workflow:**
+```
+/delegate Add dark mode support to settings page
 ```
 
 ### Why it matters
-The CLI is the **same agentic engine** exposed through the SDK. If you understand the CLI, you understand the SDK's core behavior.
+The CLI is the **same agentic engine** exposed through the SDK. If you understand the CLI and its slash commands, you understand the SDK's core behavior.
 
 ---
 
