@@ -10,6 +10,8 @@
 - [Where You Can Use Your Subscription](#-where-you-can-use-your-subscription)
 - [Subscription Plans](#-subscription-plans)
 - [GitHub Copilot Features](#-github-copilot-features)
+- [Copilot Chat Modes](#-copilot-chat-modes)
+- [Model Selection](#-model-selection)
 - [GitHub Copilot CLI](#-github-copilot-cli)
 - [GitHub Copilot SDK](#-github-copilot-sdk)
 - [Quick Start Guides](#-quick-start-guides)
@@ -130,6 +132,180 @@ Build specialized agents with defined roles, tools, and boundaries. Connect to M
 
 ### 🧠 Agentic Memory
 Copilot can store and reuse knowledge about a codebase across sessions.
+
+---
+
+## 🎛️ Copilot Chat Modes
+
+In VS Code (and Visual Studio), Copilot Chat has a **mode dropdown** at the bottom of the chat panel. Each mode changes how Copilot behaves — from explain-only to full autonomous execution.
+
+> 💡 **Mental model:** Think of modes as a spectrum from *"explain only"* → *"take the wheel."*
+
+### ❓ Ask Mode
+**The simplest mode — pure Q&A, no code changes.**
+
+- Highlight code, type a question, get an answer
+- Explains code, suggests approaches, gives snippets
+- **Does NOT touch your files**
+- Perfect for: learning, debugging concepts, quick syntax refreshers
+
+**Use when:** You need to understand something or want 100% confidence no edits are made.
+
+```
+Example: "What does this regex do?"
+Example: "How do I debounce an input in React?"
+```
+
+---
+
+### ✏️ Edit Mode
+**Targeted, specific changes to files you choose.**
+
+- You pick the files
+- Describe changes in natural language
+- Copilot shows diffs before applying
+- You approve each iteration
+
+**Use when:** You know exactly what you want, and want control over scope and number of LLM requests.
+
+```
+Example: "Refactor this to use async/await"
+Example: "Add null checks to these functions"
+```
+
+---
+
+### 📋 Plan Mode
+**Breaks down work into structured steps before execution.**
+
+- Decomposes complex tasks into sequenced steps
+- Identifies risks and dependencies
+- Defines acceptance criteria
+- Great for preventing scope creep on large tasks
+
+**Use when:** You're tackling something complex and want a blueprint before diving in.
+
+```
+Example: "Plan a migration from REST to GraphQL for our user service"
+```
+
+---
+
+### 🤖 Agent Mode
+**The most powerful mode — Copilot takes the wheel.**
+
+- You give a high-level goal
+- Copilot plans the steps, selects files, runs tools/commands, iterates
+- Can run terminal commands (with confirmation)
+- Reads error output and self-corrects
+- Keeps going until the goal is reached
+
+**Use when:**
+- Task is complex, multi-step, multi-file
+- You want MCP server integration (requires agent mode)
+- You want Copilot to work autonomously
+
+```
+Example: "Build a login flow with JWT, add tests, and wire it into the router"
+```
+
+> ⚠️ **Billing note:** Each prompt in agent mode counts as one premium request × model multiplier. **Tool calls and follow-up actions are NOT charged** — only your prompts are.
+
+---
+
+### 🧠 AIAgentExpert Mode *(Advanced)*
+**Agent mode optimized for deeper reasoning and higher verification.**
+
+- Similar to Agent, but with more careful reasoning passes
+- Better for risky or complex work where mistakes are costly
+- Higher verification on every step
+
+**Use when:** Working on critical production code or architectural changes.
+
+---
+
+### 🧩 Subagents *(inside Agent Mode)*
+Delegate isolated tasks to a **subagent** with its own context window.
+
+- Operates independently — doesn't pause for your feedback
+- Returns final result to the main session
+- Can't create other subagents (no nesting)
+
+**Use when:**
+- Research or analysis that shouldn't clutter main context
+- Processing large docs/files
+- Exploring different approaches in parallel
+
+---
+
+### 🎯 Quick Decision Heuristic
+
+| Situation | Use |
+|-----------|-----|
+| 🤔 Not sure what's happening in the code | **Ask** |
+| 🎯 Know exactly what change to make | **Edit** |
+| 🗺️ Complex task, need a roadmap first | **Plan** |
+| 🚀 High-level goal, let Copilot figure it out | **Agent** |
+| 🛡️ Critical/risky work needing verification | **AIAgentExpert** |
+| 🔬 Delegate deep research task | **Subagent** (in Agent) |
+
+---
+
+## 🧠 Model Selection
+
+GitHub Copilot supports **multi-model routing** — you pick the LLM that fits the task. The model picker lives in the chat window dropdown.
+
+### 🤖 Available Models (as of April 2026)
+
+#### Anthropic (Claude)
+- Claude Haiku 4.5
+- Claude Sonnet 4, 4.5, 4.6
+- Claude Opus 4.5, 4.6
+- Claude Opus 4.6 (fast mode) — *Preview*
+- **Claude Opus 4.7** — 🎁 *Promotional 7.5x multiplier until April 30, 2026*
+
+#### OpenAI (GPT)
+- GPT-5 mini
+- GPT-5.2
+- GPT-5.2-Codex
+- GPT-5.3-Codex
+- GPT-5.4
+- GPT-5.4 mini
+
+#### Google (Gemini)
+- Gemini 2.5 Pro
+- Gemini 3 Flash — *Preview*
+- Gemini 3.1 Pro — *Preview*
+
+#### xAI
+- Grok Code Fast 1
+
+#### Other
+- Raptor mini — *Preview*
+
+### 🎯 Auto Model Selection
+Copilot has an **Auto** option that picks the best model based on task + availability. You can override manually anytime.
+
+### 🔌 Bring Your Own Model (BYOM) *in IDE*
+In the Copilot Chat model picker, select **Manage Models** to add your own API keys:
+- Azure OpenAI
+- OpenAI
+- Anthropic
+- More providers supported
+
+### 💰 Premium Request Multipliers
+Each model has a multiplier based on complexity/cost. Your premium request quota gets deducted by: `prompts × multiplier`. Check current rates in GitHub's model docs.
+
+### 🎯 Model Picking Heuristic
+
+| Task | Recommended |
+|------|-------------|
+| General coding | GPT-5.4, Claude Sonnet 4.6 |
+| Deep reasoning / complex refactors | Claude Opus 4.7, GPT-5.4 |
+| Fast, cheap tasks | Claude Haiku 4.5, Gemini 3 Flash, Grok Code Fast 1 |
+| Long context / multimodal | Gemini 3.1 Pro |
+| Codex-style autocomplete | GPT-5.2-Codex, GPT-5.3-Codex |
+| Not sure | **Auto** |
 
 ---
 
