@@ -16,9 +16,14 @@
 - [Tool Result Blocks](#tool-result-blocks)
 - [Error Handling](#error-handling)
 - [Scalable Tool Routing](#scalable-tool-routing)
-- [A Complete Runnable Example](#a-complete-runnable-example)
+- [Adding More Tools](#adding-more-tools)
+- [Multi-Block Assistant Messages](#multi-block-assistant-messages)
+- [A Complete Runnable Example: A Reminder Agent](#a-complete-runnable-example-a-reminder-agent)
+- [Text Editor Tool](#text-editor-tool)
+- [Web Search Tool](#web-search-tool)
 - [Common Gotchas](#common-gotchas)
 - [The Tool Runner: When to Stop Writing the Loop Yourself](#the-tool-runner-when-to-stop-writing-the-loop-yourself)
+- [Fine-Grained Tool Streaming](#fine-grained-tool-streaming)
 - [Official Documentation](#official-documentation)
 
 ---
@@ -349,13 +354,153 @@ This keeps the core conversation loop untouched as you add tools — you only up
 
 ---
 
-## A Complete Runnable Example
+## Adding More Tools
 
-Putting it all together — a minimal agent that can tell the time. Three helpers (`add_user_message`, `add_assistant_message`, `chat`, `text_from_message`) wrap the API, `run_tools` handles execution, and `run_conversation` drives the loop.
+Once the core scaffolding is in place, adding new tools is a four-step pattern — no restructuring required. Each new tool just plugs into the existing loop.
+
+1. **Write the function.** The actual Python that does the thing.
+2. **Define the schema.** Tell Claude what the tool is called, what it does, and what arguments it takes.
+3. **Add the schema to the tools list** you pass to `client.messages.create()`.
+4. **Add a case to the router** so `run_tool` knows how to dispatch to the new function.
+
+That's it. The conversation loop, the result-block machinery, the error handling — all untouched.
+
+### A worked example: a reminder agent
+
+Suppose you want Claude to handle requests like *"Set a reminder for my doctor's appointment — it's 177 days after Jan 1st, 2050."* That needs three capabilities:
+
+- `get_current_datetime` — so Claude knows what "today" is when relative dates come up.
+- `add_duration_to_datetime` — date arithmetic is notoriously flaky when Claude does it by hand, so offload it to Python.
+- `set_reminder` — the actual action: store the reminder in your system.
+
+> 💡 **Why offload date math?** Claude is perfectly capable of calendar reasoning for simple cases, but adding 177 days to a date, handling leap years, or converting timezones is the kind of thing where a deterministic function is simply more reliable. A good rule of thumb: if there's a "right answer" that Python can compute exactly, give Claude a tool for it rather than asking the model to work it out.
+
+**Step 1 and 2 — implementations and schemas:**
+
+```python
+from datetime import datetime, timedelta
+
+def add_duration_to_datetime(datetime_str, duration=0, unit="days", input_format="%Y-%m-%d"):
+    date = datetime.strptime(datetime_str, input_format)
+    if unit == "days":
+        new_date = date + timedelta(days=duration)
+    elif unit == "weeks":
+        new_date = date + timedelta(weeks=duration)
+    # ... (seconds, minutes, hours, months, years)
+    return new_date.strftime("%A, %B %d, %Y %I:%M:%S %p")
+
+def set_reminder(content, timestamp):
+    # In production, this would write to a database or notification service
+    print(f"Setting reminder for {timestamp}: {content}")
+
+add_duration_to_datetime_schema = {
+    "name": "add_duration_to_datetime",
+    "description": "Adds a specified duration to a datetime string and returns the resulting datetime. Handles seconds, minutes, hours, days, weeks, months, and years, with special handling for month lengths and leap years. Returns a formatted string like 'Thursday, April 03, 2025 10:30:00 AM'.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "datetime_str": {
+                "type": "string",
+                "description": "The input datetime string, formatted according to input_format.",
+            },
+            "duration": {
+                "type": "number",
+                "description": "Amount of time to add. Can be negative for past dates. Defaults to 0.",
+            },
+            "unit": {
+                "type": "string",
+                "description": "One of: 'seconds', 'minutes', 'hours', 'days', 'weeks', 'months', 'years'. Defaults to 'days'.",
+            },
+            "input_format": {
+                "type": "string",
+                "description": "strftime format for parsing datetime_str. Defaults to '%Y-%m-%d'.",
+            },
+        },
+        "required": ["datetime_str"],
+    },
+}
+
+set_reminder_schema = {
+    "name": "set_reminder",
+    "description": "Creates a timed reminder that will notify the user at the specified timestamp with the given content. Use this when the user asks to be reminded about something at a future point in time.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "content": {
+                "type": "string",
+                "description": "The message text shown in the reminder, e.g. 'Doctor's appointment' or 'Take medication'.",
+            },
+            "timestamp": {
+                "type": "string",
+                "description": "When to trigger the reminder, as an ISO 8601 timestamp (YYYY-MM-DDTHH:MM:SS).",
+            },
+        },
+        "required": ["content", "timestamp"],
+    },
+}
+```
+
+**Step 3 — add the schemas to the tools list:**
+
+```python
+response = chat(messages, tools=[
+    get_current_datetime_schema,
+    add_duration_to_datetime_schema,
+    set_reminder_schema,
+])
+```
+
+**Step 4 — add cases to the router:**
+
+```python
+def run_tool(tool_name, tool_input):
+    if tool_name == "get_current_datetime":
+        return get_current_datetime(**tool_input)
+    elif tool_name == "add_duration_to_datetime":
+        return add_duration_to_datetime(**tool_input)
+    elif tool_name == "set_reminder":
+        return set_reminder(**tool_input)
+    else:
+        raise ValueError(f"Unknown tool: {tool_name}")
+```
+
+That's the entire change. The loop in `run_conversation` stays exactly the same — it doesn't care how many tools exist.
+
+---
+
+## Multi-Block Assistant Messages
+
+Something worth pausing on: a single assistant message can contain **both text and tool_use blocks together**. Claude often narrates what it's about to do before calling a tool, and the narration and the call arrive in the same turn.
+
+Here's what that looks like for the reminder example. When the user says *"Set a reminder for my doctor's appointment. It's 177 days after Jan 1st, 2050,"* Claude's first response looks like this:
+
+```python
+{
+    "role": "assistant",
+    "content": [
+        TextBlock(text="I'll set a reminder for your doctor's appointment that's 177 days after January 1st, 2050. Let me calculate that date first."),
+        ToolUseBlock(
+            id="toolu_01XfWce6...",
+            name="add_duration_to_datetime",
+            input={"datetime_str": "2050-01-01", "duration": 177, "unit": "days"},
+        ),
+    ],
+}
+```
+
+One assistant message, two blocks — a text block explaining the plan, and a tool_use block making the actual call. This is why the `text_from_message` helper iterates through `message.content` and filters for `type == "text"`: you want to print the narration while separately handling the tool calls.
+
+> ⚠️ **Don't assume `content[0]` is always text.** With tool use enabled, the first block might be a `tool_use` block, a `text` block, or nothing at all (Claude can respond with only tool calls and no accompanying text). Always iterate and filter by `block.type`.
+
+---
+
+## A Complete Runnable Example: A Reminder Agent
+
+Putting it all together — an agent that can handle a request like *"Set a reminder for my doctor's appointment. It's 177 days after Jan 1st, 2050"* end to end. Three tools, one loop, multiple turns.
 
 ```python
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from anthropic import Anthropic
 from anthropic.types import Message
 
@@ -387,10 +532,34 @@ def text_from_message(message):
         block.text for block in message.content if block.type == "text"
     )
 
-# --- Tool definition ---
+# --- Tool implementations ---
 
 def get_current_datetime(date_format="%Y-%m-%d %H:%M:%S"):
     return datetime.now().strftime(date_format)
+
+def add_duration_to_datetime(datetime_str, duration=0, unit="days", input_format="%Y-%m-%d"):
+    date = datetime.strptime(datetime_str, input_format)
+    if unit == "seconds":
+        new_date = date + timedelta(seconds=duration)
+    elif unit == "minutes":
+        new_date = date + timedelta(minutes=duration)
+    elif unit == "hours":
+        new_date = date + timedelta(hours=duration)
+    elif unit == "days":
+        new_date = date + timedelta(days=duration)
+    elif unit == "weeks":
+        new_date = date + timedelta(weeks=duration)
+    elif unit == "years":
+        new_date = date.replace(year=date.year + duration)
+    else:
+        raise ValueError(f"Unsupported time unit: {unit}")
+    return new_date.strftime("%A, %B %d, %Y %I:%M:%S %p")
+
+def set_reminder(content, timestamp):
+    # In production, write to a database or notification service
+    print(f"---\nSetting reminder for {timestamp}:\n{content}\n---")
+
+# --- Tool schemas ---
 
 get_current_datetime_schema = {
     "name": "get_current_datetime",
@@ -400,10 +569,38 @@ get_current_datetime_schema = {
         "properties": {
             "date_format": {
                 "type": "string",
-                "description": "strftime format string, e.g. '%Y-%m-%d' for date only, '%H:%M' for time only. Default: '%Y-%m-%d %H:%M:%S'.",
+                "description": "strftime format, e.g. '%Y-%m-%d' for date only. Default: '%Y-%m-%d %H:%M:%S'.",
             }
         },
         "required": [],
+    },
+}
+
+add_duration_to_datetime_schema = {
+    "name": "add_duration_to_datetime",
+    "description": "Adds a specified duration to a datetime string. Handles seconds, minutes, hours, days, weeks, months, years, with leap-year handling. Returns a formatted string like 'Thursday, April 03, 2025 10:30:00 AM'.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "datetime_str": {"type": "string", "description": "Input datetime string, formatted per input_format."},
+            "duration": {"type": "number", "description": "Amount to add. Negative for past dates. Defaults to 0."},
+            "unit": {"type": "string", "description": "One of: 'seconds', 'minutes', 'hours', 'days', 'weeks', 'months', 'years'. Defaults to 'days'."},
+            "input_format": {"type": "string", "description": "strftime format for parsing datetime_str. Defaults to '%Y-%m-%d'."},
+        },
+        "required": ["datetime_str"],
+    },
+}
+
+set_reminder_schema = {
+    "name": "set_reminder",
+    "description": "Creates a timed reminder that will notify the user at the specified timestamp. Use when the user asks to be reminded about something at a future point in time.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "content": {"type": "string", "description": "The reminder text, e.g. 'Doctor's appointment'."},
+            "timestamp": {"type": "string", "description": "ISO 8601 timestamp (YYYY-MM-DDTHH:MM:SS)."},
+        },
+        "required": ["content", "timestamp"],
     },
 }
 
@@ -412,7 +609,12 @@ get_current_datetime_schema = {
 def run_tool(tool_name, tool_input):
     if tool_name == "get_current_datetime":
         return get_current_datetime(**tool_input)
-    raise ValueError(f"Unknown tool: {tool_name}")
+    elif tool_name == "add_duration_to_datetime":
+        return add_duration_to_datetime(**tool_input)
+    elif tool_name == "set_reminder":
+        return set_reminder(**tool_input)
+    else:
+        raise ValueError(f"Unknown tool: {tool_name}")
 
 def run_tools(message):
     tool_requests = [b for b in message.content if b.type == "tool_use"]
@@ -441,7 +643,11 @@ def run_tools(message):
 
 def run_conversation(messages):
     while True:
-        response = chat(messages, tools=[get_current_datetime_schema])
+        response = chat(messages, tools=[
+            get_current_datetime_schema,
+            add_duration_to_datetime_schema,
+            set_reminder_schema,
+        ])
         add_assistant_message(messages, response)
         print(text_from_message(response))
 
@@ -458,12 +664,317 @@ def run_conversation(messages):
 messages = []
 add_user_message(
     messages,
-    "What is the current time in HH:MM format? Also, what is the current time in SS format?",
+    "Set a reminder for my doctors appointment. Its 177 days after Jan 1st, 2050.",
 )
 run_conversation(messages)
 ```
 
-A typical trace for the prompt above: Claude asks for `get_current_datetime` with `date_format="%H:%M"`, gets `"11:16"` back, asks again with `date_format="%S"`, gets `"30"` back, then produces a final text answer combining both. Two tool calls, three assistant turns, one final answer — all driven by the same loop.
+### What actually happens when you run this
+
+The output looks something like this:
+
+```
+I'll set a reminder for your doctor's appointment that's 177 days after January 1st, 2050. Let me calculate that date first.
+Now I'll set the reminder for your doctor's appointment on June 27, 2050:
+---
+Setting reminder for 2050-06-27T00:00:00:
+Doctor's appointment
+---
+Your reminder has been set successfully! You will be reminded of your doctor's appointment on Monday, June 27, 2050.
+```
+
+Under the hood, the message history walks through **six turns**:
+
+1. **User** — *"Set a reminder for my doctor's appointment. It's 177 days after Jan 1st, 2050."*
+2. **Assistant** — text block (*"I'll set a reminder... Let me calculate that date first."*) + tool_use block calling `add_duration_to_datetime("2050-01-01", 177, "days")`.
+3. **User** — tool_result: `"Monday, June 27, 2050 12:00:00 AM"`.
+4. **Assistant** — text block (*"Now I'll set the reminder..."*) + tool_use block calling `set_reminder("Doctor's appointment", "2050-06-27T00:00:00")`.
+5. **User** — tool_result: `null` (the function doesn't return anything, but the result block still has to be there).
+6. **Assistant** — final text-only response confirming the reminder is set. `stop_reason` is `"end_turn"`, and the loop exits.
+
+> 💡 **A tool with no return value still needs a tool_result.** `set_reminder` returns `None` in Python, which becomes `"null"` in the tool_result content. Claude doesn't care what the value is — it only cares that *every* tool_use block is answered. Omitting the result would break the conversation.
+
+Notice what Claude didn't do: it didn't try to calculate the date itself, and it didn't hallucinate a "reminder set" confirmation. It orchestrated the two tools in the right order, used the output of the first as input to the second, and only claimed success after the actual `set_reminder` call completed.
+
+---
+
+## Text Editor Tool
+
+The **text editor tool** is an Anthropic-schema *client* tool that lets Claude read and edit files. It's what powers file editing in Claude Code, Cowork, and the Claude Desktop apps — but you can also use it directly via the API when building your own coding assistant, documentation bot, or anything that needs structured file edits.
+
+Like all Anthropic-schema tools, it's a **client tool**: Claude generates the tool_use request, *you* execute the file operation, you return a tool_result. The difference from a user-defined tool is that the schema is **baked into the model** — Claude has been trained on thousands of successful trajectories using this exact tool signature, so it calls it more reliably than a custom equivalent.
+
+### When to use it
+
+- **Code debugging** — Claude reads the file, finds the bug, makes a precise replacement.
+- **Code refactoring** — targeted edits to structure, readability, or style.
+- **Documentation generation** — adding docstrings, comments, READMEs.
+- **Test creation** — writing unit tests alongside implementation.
+- **Any file-editing workflow** where you want precise string-replace edits rather than whole-file rewrites.
+
+### Declaring the tool
+
+The text editor tool is **schema-less** — you don't provide an `input_schema`. Just declare the type and name:
+
+```python
+import anthropic
+
+client = anthropic.Anthropic()
+
+response = client.messages.create(
+    model="claude-opus-4-6",
+    max_tokens=1024,
+    tools=[{
+        "type": "text_editor_20250728",
+        "name": "str_replace_based_edit_tool",
+        "max_characters": 10000,  # optional: truncate large files
+    }],
+    messages=[
+        {"role": "user", "content": "There's a syntax error in my primes.py file. Can you help me fix it?"}
+    ],
+)
+```
+
+A few things to pay attention to:
+
+- **`type`** is the version string. `text_editor_20250728` is the current version for Claude 4 models. The version string must match the model you're calling — older tool versions existed for Sonnet 3.5 and 3.7 and aren't usable on Claude 4.
+- **`name`** for the current version is `str_replace_based_edit_tool`. (Earlier versions used the name `str_replace_editor`. If you see code using that name, it's pre-Claude-4.)
+- **`max_characters`** (optional) lets you cap file-view output when Claude views large files. Only supported in `text_editor_20250728` and later.
+
+> ⚠️ **No `undo_edit` in the Claude 4 version.** Earlier versions of the text editor tool included an `undo_edit` command; `text_editor_20250728` removed it. If you need undo functionality, you implement it yourself (back up files before editing, keep an edit log).
+
+### The commands Claude will issue
+
+Claude emits a tool_use block with a `command` field plus command-specific parameters. Your application implements each command:
+
+| Command | Purpose | Key parameters |
+|---|---|---|
+| `view` | Read a file (or list a directory) | `path`, optional `view_range: [start, end]` |
+| `str_replace` | Replace an exact string in a file | `path`, `old_str`, `new_str` |
+| `create` | Create a new file with content | `path`, `file_text` |
+| `insert` | Insert text at a specific line number | `path`, `insert_line`, `new_str` |
+
+### A typical flow
+
+For a debugging request, Claude's first call is almost always a `view`:
+
+```python
+# Claude's first response
+{
+    "type": "tool_use",
+    "id": "toolu_01AbCdEf...",
+    "name": "str_replace_based_edit_tool",
+    "input": {"command": "view", "path": "primes.py"},
+}
+```
+
+Your code reads the file and returns its contents as the tool_result. For `view` results, it's conventional to include line numbers — this lets Claude reason precisely about where edits should go:
+
+```python
+def handle_view(path, view_range=None):
+    with open(path) as f:
+        lines = f.read().splitlines()
+    if view_range:
+        start, end = view_range
+        lines = lines[start - 1 : None if end == -1 else end]
+    # Line-numbered output helps Claude target edits precisely
+    return "\n".join(f"{i+1:6d}\t{line}" for i, line in enumerate(lines))
+```
+
+After seeing the file, Claude typically follows up with a `str_replace`:
+
+```python
+{
+    "type": "tool_use",
+    "id": "toolu_02XyZ...",
+    "name": "str_replace_based_edit_tool",
+    "input": {
+        "command": "str_replace",
+        "path": "primes.py",
+        "old_str": "def is_prime(n)\n    if n < 2:",
+        "new_str": "def is_prime(n):\n    if n < 2:",
+    },
+}
+```
+
+Your `str_replace` handler reads the file, checks that `old_str` matches exactly once, performs the substitution, and writes it back. Matching must be exact — `str_replace` will (and should) fail if the old string appears zero times or multiple times, because either case means the edit is ambiguous.
+
+### A minimal router
+
+Plugging the text editor into the same loop from the Reminder Agent example is straightforward — just add a case for `str_replace_based_edit_tool` in your `run_tool` function:
+
+```python
+def run_tool(tool_name, tool_input):
+    if tool_name == "str_replace_based_edit_tool":
+        command = tool_input["command"]
+        if command == "view":
+            return handle_view(tool_input["path"], tool_input.get("view_range"))
+        elif command == "str_replace":
+            return handle_str_replace(tool_input["path"], tool_input["old_str"], tool_input["new_str"])
+        elif command == "create":
+            return handle_create(tool_input["path"], tool_input["file_text"])
+        elif command == "insert":
+            return handle_insert(tool_input["path"], tool_input["insert_line"], tool_input["new_str"])
+        else:
+            raise ValueError(f"Unknown text editor command: {command}")
+    # ... other tools
+```
+
+Each handler does the actual filesystem work. The loop, the tool_result formatting, and the error handling are all identical to what you'd write for any other client tool.
+
+> 💡 **Sandbox it.** The text editor tool gives Claude direct write access to your filesystem. In production, run it against a scoped working directory, a git-backed workspace, or a Docker container — somewhere a bad edit won't nuke the wrong file. Claude Code and Cowork both do this.
+
+---
+
+## Web Search Tool
+
+The **web search tool** is a *server* tool — Anthropic runs it, you don't. When you enable it on a request, Claude can decide to search the live web, read results, chain multiple searches if needed, and synthesize the findings into a cited answer, all inside a single API call.
+
+This is the biggest structural difference from every other tool in this document. There's no agentic loop to drive. You don't execute anything. You make one request, and the response comes back with the searches already performed and the answer already written.
+
+### When to use it
+
+- **Fresh information** — news, stock prices, sports scores, weather, anything past Claude's training cutoff.
+- **Fact verification** — checking claims against live sources.
+- **Research** — letting Claude chain queries to build up information on a topic.
+- **Any query where Claude admits it "doesn't know"** and a quick web search would resolve it.
+
+### Enabling web search
+
+Two prerequisites before a request will work:
+
+1. **Your organization admin must enable web search in the Console.** Until this is done, API requests will fail.
+2. **The model must support it.** Web search is supported on Claude 4.0 and later (Opus 4.x, Sonnet 4.x, Haiku 4.5). It is *not* available on Claude 3.x models.
+
+Once that's in place, adding web search to a request is a one-liner:
+
+```python
+import anthropic
+
+client = anthropic.Anthropic()
+
+response = client.messages.create(
+    model="claude-opus-4-7",
+    max_tokens=4096,
+    messages=[
+        {"role": "user", "content": "Search for the current prices of AAPL and GOOGL, then calculate which has a better P/E ratio."}
+    ],
+    tools=[{
+        "type": "web_search_20260209",
+        "name": "web_search",
+        "max_uses": 5,
+    }],
+)
+```
+
+The `type` field is the version identifier. `web_search_20260209` is the current version; `web_search_20250305` is the earlier version that still works on supported models. As with the text editor tool, use the version Anthropic recommends for your model.
+
+### Configuration parameters
+
+| Parameter | Purpose |
+|---|---|
+| `max_uses` | Caps how many searches Claude can run in one request. Exceeding the cap returns a `max_uses_exceeded` error. |
+| `allowed_domains` | Restricts searches to these domains only. Mutually exclusive with `blocked_domains`. |
+| `blocked_domains` | Blocks these domains. Mutually exclusive with `allowed_domains`. |
+| `user_location` | Localises results. Takes `city`, `region`, `country`, and `timezone`. |
+
+Here's a configuration tuned for a user in Cape Town who only wants results from South African news sources:
+
+```python
+tools=[{
+    "type": "web_search_20260209",
+    "name": "web_search",
+    "max_uses": 3,
+    "allowed_domains": ["news24.com", "iol.co.za", "dailymaverick.co.za"],
+    "user_location": {
+        "type": "approximate",
+        "city": "Cape Town",
+        "region": "Western Cape",
+        "country": "ZA",
+        "timezone": "Africa/Johannesburg",
+    },
+}]
+```
+
+### What comes back
+
+The response contains an interleaved sequence of content blocks showing what Claude did:
+
+```python
+[
+    # 1. Claude explains what it's about to search
+    {"type": "text", "text": "I'll search for the current prices of AAPL and GOOGL."},
+
+    # 2. The server-side tool call
+    {
+        "type": "server_tool_use",
+        "id": "srvtoolu_01WYG3ziw...",
+        "name": "web_search",
+        "input": {"query": "AAPL stock price today"},
+    },
+
+    # 3. The search results (returned directly by Anthropic — you don't fetch these)
+    {
+        "type": "web_search_tool_result",
+        "tool_use_id": "srvtoolu_01WYG3ziw...",
+        "content": [
+            {
+                "type": "web_search_result",
+                "title": "Apple Inc. (AAPL) Stock Price",
+                "url": "https://...",
+                "encrypted_content": "EqgfCioIARgBIiQ3Y...",  # opaque, for multi-turn context
+                "page_age": "2 hours ago",
+            },
+            # ... more results
+        ],
+    },
+
+    # 4. More searches, more results, and eventually the final answer with citations
+    {"type": "text", "text": "Based on current prices, AAPL trades at..."},
+]
+```
+
+Two blocks are new: `server_tool_use` (Claude calling the search) and `web_search_tool_result` (what Anthropic returned). Both are informational — your application doesn't need to handle them the way you'd handle a client tool's `tool_use` block. Just read the final `text` blocks for the answer.
+
+> 💡 **Citations are automatic.** Claude cites its sources in the final text output. You don't need to parse citation data yourself unless you want structured links for your UI — the prose answer already has them.
+
+### Usage and pricing
+
+The `usage` block of the response includes a new field:
+
+```python
+response.usage.server_tool_use
+# {"web_search_requests": 2}
+```
+
+That's the billable count. Web search is **$10 per 1,000 searches**, billed separately from and in addition to standard token costs. Every search Claude performs in a request counts as one use, regardless of how many results it returns. Failed searches are not billed.
+
+Standard token costs still apply on top: the search results Claude reads count as input tokens, and they'll continue to count as input tokens in subsequent turns of the same conversation (since they're part of the message history).
+
+### The `pause_turn` stop reason
+
+Server tools run their own internal loop. If Claude is mid-research when the server-side iteration limit is hit, you'll get back `stop_reason: "pause_turn"` instead of `"end_turn"`. This is **not an error** — it means the work isn't finished. Resend the conversation (including the paused response) and Claude will continue from where it left off:
+
+```python
+while True:
+    response = client.messages.create(
+        model="claude-opus-4-7",
+        messages=messages,
+        tools=[{"type": "web_search_20260209", "name": "web_search"}],
+        max_tokens=4096,
+    )
+    if response.stop_reason != "pause_turn":
+        break
+    # Pass the paused response back unchanged so Claude can continue
+    messages = [
+        *messages[:-1] if messages[-1]["role"] == "assistant" else messages,
+        {"role": "assistant", "content": response.content},
+    ]
+```
+
+### Prompt caching with web search
+
+Web search works with prompt caching. Adding a `cache_control` breakpoint after the last `web_search_tool_result` block in a multi-turn conversation lets subsequent turns reuse the cached search content without re-billing the input tokens. This can be a significant cost saver in long research sessions.
 
 ---
 
@@ -500,6 +1011,123 @@ When to reach for the tool runner:
 
 ---
 
+## Fine-Grained Tool Streaming
+
+*Based on current official Anthropic documentation rather than course notes — this feature has moved from beta to GA and the details are worth getting right.*
+
+By default, when Claude calls a tool with streaming enabled, the tool's input parameters are **buffered and validated as JSON before being sent** to your application in chunks. For small tool inputs this is invisible. For tools that take large string or array parameters — writing a long file, generating a big block of code, producing a multi-page document — it means waiting until the whole parameter is built before you see anything.
+
+**Fine-grained tool streaming** changes that: tool input parameters stream out character-by-character as Claude generates them, without buffering and without JSON validation. You can start displaying, logging, or even processing the output the moment it starts arriving.
+
+### Why use it
+
+The latency win is significant for large-parameter tools. Without fine-grained streaming, a request to write a long poem to a file might show no tool-input activity for 15 seconds while Claude assembles the full `lines_of_text` array, then stream it out in one go. With fine-grained streaming, the same request starts emitting lines almost immediately (3-second first-chunk times are typical). Chunk sizes also tend to be longer and break at more natural boundaries instead of mid-word.
+
+Good fits for fine-grained streaming:
+
+- **File-writing tools** — display or write to disk as Claude produces the content.
+- **Code generation** — render code in the UI as it's being written.
+- **Long-form content tools** — articles, emails, documents where the bulk of the response is one large string parameter.
+- **Any latency-sensitive UX** where buffering kills the experience.
+
+### How to enable it
+
+**On current-generation models** (Claude Opus 4.7, Opus 4.6, Sonnet 4.6, Haiku 4.5), fine-grained tool streaming is **generally available** and requires no beta header or special configuration — just set `stream=True` in your request.
+
+```python
+from anthropic import Anthropic
+
+client = Anthropic()
+
+tools = [{
+    "name": "make_file",
+    "description": "Write text to a file",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "filename": {"type": "string"},
+            "lines_of_text": {
+                "type": "array",
+                "items": {"type": "string"},
+            },
+        },
+        "required": ["filename", "lines_of_text"],
+    },
+}]
+
+with client.messages.stream(
+    model="claude-sonnet-4-6",
+    max_tokens=8192,
+    tools=tools,
+    messages=[{"role": "user", "content": "Write a long poem and save it to poem.txt."}],
+) as stream:
+    for event in stream:
+        if event.type == "content_block_delta" and event.delta.type == "input_json_delta":
+            print(event.delta.partial_json, end="", flush=True)
+```
+
+**On older models** (Sonnet 4.5 and earlier), the feature is still gated behind a beta header:
+
+```python
+response = client.beta.messages.create(
+    model="claude-sonnet-4-5",
+    max_tokens=8192,
+    tools=tools,
+    messages=[...],
+    stream=True,
+    betas=["fine-grained-tool-streaming-2025-05-14"],
+)
+```
+
+> ⚠️ **Don't mix these up.** Sending the beta header to Sonnet 4.6 or newer is unnecessary and may cause warnings or compatibility issues with OAuth-authenticated endpoints (e.g. Claude Code-style auth). The migration guide explicitly says to *remove* the header when you move to Sonnet 4.6 or later.
+
+### The events you'll see
+
+A streaming tool use call emits `content_block_start`, a series of `content_block_delta` events carrying the incremental parameter content, and a final `content_block_stop`. The important delta type is **`input_json_delta`**:
+
+```python
+# Pseudo-event sequence for make_file(filename="poem.txt", lines_of_text=[...])
+
+content_block_start  →  {"type": "tool_use", "id": "toolu_...", "name": "make_file", "input": {}}
+content_block_delta  →  input_json_delta: '{"filename"'
+content_block_delta  →  input_json_delta: ': "poem.txt"'
+content_block_delta  →  input_json_delta: ', "lines_of_text": ['
+content_block_delta  →  input_json_delta: '"Roses are red,"'
+content_block_delta  →  input_json_delta: ', "Violets are blue,"'
+# ... many more deltas ...
+content_block_stop
+```
+
+Note that the `content_block_start` event always arrives with `input: {}` (an empty object) as a placeholder. The real input arrives piece by piece via the `input_json_delta` events, which you concatenate to reconstruct the full JSON.
+
+### The trade-off: you may get invalid JSON
+
+This is the important caveat. Without buffering and validation, **there's no guarantee the streamed parameters will concatenate to valid JSON**. Two things can cause problems:
+
+- **Mid-stream `max_tokens` cutoff.** If Claude hits your token cap partway through a parameter, the stream ends with an incomplete string, a dangling array, or a missing closing brace.
+- **Model-generated malformed JSON.** Rare, but possible — the usual safety net of JSON validation is turned off.
+
+Your application needs to handle this gracefully. When the stream ends, try to parse the accumulated JSON; if it fails, you have options:
+
+- **Retry** with a higher `max_tokens` if you suspect truncation.
+- **Pass the invalid JSON back to Claude** wrapped in a diagnostic object so it can recover. Anthropic suggests a pattern like:
+
+```json
+{
+  "invalid_json_returned_by_model": "{\"filename\": \"poem.txt\", \"lines_of_text\": [\"Roses are red\","
+}
+```
+
+That wrapper preserves the malformed payload as data rather than trying to send invalid JSON directly back into the conversation, which would fail.
+
+### When *not* to use it
+
+- **Small-parameter tools.** If all your tool inputs are short strings, enums, or small objects, buffering completes in milliseconds — you gain no meaningful latency and give up JSON validation for nothing.
+- **Tools where input correctness is critical.** If the downstream consumer of your tool can't handle a partial or malformed input gracefully (e.g. a database write with no error recovery), the safety of validated JSON is worth more than the latency win.
+- **Non-streaming workflows.** Fine-grained streaming only applies when `stream=True`. In the standard request-response flow, it does nothing.
+
+---
+
 ## Official Documentation
 
 - **Tool use overview** — https://docs.claude.com/en/docs/agents-and-tools/tool-use/overview
@@ -507,4 +1135,8 @@ When to reach for the tool runner:
 - **Implement tool use** — https://docs.anthropic.com/en/docs/agents-and-tools/tool-use/implement-tool-use
 - **Handling stop reasons** — https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons
 - **Anthropic-schema tools** (bash, text_editor, computer, memory) — https://docs.claude.com/en/docs/agents-and-tools/tool-use/overview
+- **Text editor tool** — https://docs.claude.com/en/docs/agents-and-tools/tool-use/text-editor-tool
+- **Web search tool** — https://docs.claude.com/en/docs/agents-and-tools/tool-use/web-search-tool
+- **Fine-grained tool streaming** — https://docs.claude.com/en/docs/agents-and-tools/tool-use/fine-grained-tool-streaming
+- **Streaming Messages** — https://platform.claude.com/docs/en/build-with-claude/streaming
 - **Advanced tool use** (tool search, programmatic tool calling) — https://www.anthropic.com/engineering/advanced-tool-use
