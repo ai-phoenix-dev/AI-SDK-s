@@ -28,6 +28,36 @@ Practical notes on advanced Claude API features — how they work, when to use t
   - [Feature Compatibility and Restrictions](#feature-compatibility-and-restrictions)
   - [Differences Across Model Versions](#differences-across-model-versions)
   - [Best Practices](#best-practices)
+- [Vision (Images)](#vision-images)
+  - [How to Use Vision](#how-to-use-vision)
+  - [Image Limits](#image-limits)
+  - [Image Sizing and Tokenization](#image-sizing-and-tokenization)
+  - [High-Resolution Support on Opus 4.7](#high-resolution-support-on-opus-47)
+  - [Sending Images: Three Methods](#sending-images-three-methods)
+  - [Image Quality Guidelines](#image-quality-guidelines)
+  - [Prompting Techniques for Images](#prompting-techniques-for-images)
+  - [Real-World Example: Fire Risk Assessment](#real-world-example-fire-risk-assessment)
+  - [Vision Limitations](#vision-limitations)
+- [PDF Support](#pdf-support)
+  - [PDF Requirements and Limits](#pdf-requirements-and-limits)
+  - [How PDF Processing Works](#how-pdf-processing-works)
+  - [Sending PDFs: Three Methods](#sending-pdfs-three-methods)
+  - [What Claude Can Extract](#what-claude-can-extract)
+  - [Cost Estimation](#cost-estimation)
+  - [Platform Support and Bedrock Caveat](#platform-support-and-bedrock-caveat)
+  - [Optimizing PDF Processing](#optimizing-pdf-processing)
+  - [Scaling: Caching and Batching](#scaling-caching-and-batching)
+- [Citations](#citations)
+  - [Why Citations Matter](#why-citations-matter)
+  - [Enabling Citations](#enabling-citations)
+  - [How Citations Work Under the Hood](#how-citations-work-under-the-hood)
+  - [Document Types](#document-types)
+  - [Citation Types and Indices](#citation-types-and-indices)
+  - [Response Structure](#response-structure)
+  - [Streaming with Citations](#streaming-with-citations)
+  - [Citation Token Costs](#citation-token-costs)
+  - [Feature Compatibility](#feature-compatibility)
+  - [Citations vs Prompt-Based Approaches](#citations-vs-prompt-based-approaches)
 
 ---
 
@@ -492,5 +522,794 @@ Extended thinking imposes several constraints on other API parameters:
 - Use extended thinking for tasks that benefit from step-by-step reasoning: math, coding, analysis.
 - You don't need to manually remove previous thinking blocks — the API automatically ignores them on models that don't preserve them.
 - Review Anthropic's extended thinking prompting tips to maximize Claude's reasoning capabilities.
+
+---
+
+## Vision (Images)
+
+Claude's vision capabilities let you include images in your messages and ask Claude to analyze them — describing scenes, comparing multiple images, counting objects, extracting text, reading charts, interpreting documents, and performing other visual analysis tasks. Multiple images in a single request are analyzed jointly, which is useful for comparison or contrast.
+
+### How to Use Vision
+
+You can send images to Claude through three surfaces:
+
+- **claude.ai** — upload or drag-and-drop images directly into the chat
+- **Console Workbench** — use the image button at the top-right of each user message block
+- **API** — include image content blocks in your `messages` array (covered below)
+
+### Image Limits
+
+There are a few overlapping limits to be aware of:
+
+| Limit | Value |
+|---|---|
+| Max images per message on claude.ai | 20 |
+| Max images per API request (200k-context models) | 100 |
+| Max images per API request (other models) | 600 |
+| Max image dimensions (≤20 images in request) | 8000 × 8000 px |
+| Max image dimensions (>20 images in request) | 2000 × 2000 px |
+| Request size limit (standard API endpoints) | 32 MB |
+| Supported formats | JPEG, PNG, GIF, WebP |
+
+> ⚠️ **Animated images are not supported** — only the first frame is processed.
+
+> 💡 Even with 600 images allowed per request, the 32 MB request size limit will often be the real bottleneck. For many images, use the [Files API](#sending-images-three-methods) and reference by `file_id` to keep payloads small. And for very large images, downsample before uploading.
+
+### Image Sizing and Tokenization
+
+Each image counts toward your token usage based on its pixel dimensions:
+
+```
+tokens ≈ (width × height) / 750
+```
+
+Models cap the maximum native image resolution, and images larger than this are resized (preserving aspect ratio) before processing:
+
+| Model | Max image tokens | Max long-edge pixels |
+|---|---|---|
+| Claude Opus 4.7 | 4,784 | 2,576 px |
+| All other models | 1,568 | 1,568 px |
+
+Images are also padded on the bottom and right to a multiple of 28 pixels.
+
+> 💡 If you ask Claude to output coordinates (bounding boxes, points, etc.), they're expressed relative to the **resized/padded** image — you'll need to rescale them client-side based on original dimensions. To simplify this, prefer resizing images yourself before uploading.
+
+Approximate token counts and costs for common image sizes on Claude Sonnet 4.6 (input rate $3/M tokens):
+
+| Image size | ~Tokens | Cost/image | Cost/1k images |
+|---|---|---|---|
+| 200×200 px (0.04 MP) | ~54 | ~$0.00016 | ~$0.16 |
+| 1000×1000 px (1 MP) | ~1,334 | ~$0.004 | ~$4.00 |
+| 1092×1092 px (1.19 MP) | ~1,568 | ~$0.0047 | ~$4.70 |
+| 1920×1080 px (2.07 MP) | ~1,568 | ~$0.0047 | ~$4.70 |
+| 2000×1500 px (3 MP) | ~1,568 | ~$0.0047 | ~$4.70 |
+
+Note that anything above ~1.19 MP on Sonnet 4.6 caps at 1,568 tokens because the image gets downscaled before processing.
+
+### High-Resolution Support on Opus 4.7
+
+Claude Opus 4.7 is the first Claude model with native high-resolution image support — up to **2,576 pixels on the long edge** (versus 1,568 px on prior models), which unlocks up to ~3x more image tokens (4,784 vs 1,568 per image). This is especially valuable for:
+
+- Computer use and screenshot understanding
+- Document analysis (small text, tables, forms)
+- Detailed chart and diagram interpretation
+
+High-resolution support is **automatic on Opus 4.7** — no beta header or client-side opt-in required. Costs on Opus 4.7 (input rate $5/M tokens):
+
+| Image size | ~Tokens | Cost/image | Cost/1k images |
+|---|---|---|---|
+| 1000×1000 px | ~1,334 | ~$0.0067 | ~$6.70 |
+| 1920×1080 px | ~2,765 | ~$0.014 | ~$14.00 |
+| 2000×1500 px | ~4,000 | ~$0.020 | ~$20.00 |
+
+> ⚠️ If you don't need the extra fidelity, **downsample before sending** — high-res processing on Opus 4.7 can triple your per-image cost compared to prior models.
+
+### Sending Images: Three Methods
+
+You can provide images to Claude in three ways. Pick based on how often you'll reuse the image and how large your requests are.
+
+**1. Base64-encoded image** — embed image bytes directly in the request:
+
+```python
+import anthropic
+import base64
+
+with open("property.jpg", "rb") as f:
+    image_data = base64.standard_b64encode(f.read()).decode("utf-8")
+
+client = anthropic.Anthropic()
+message = client.messages.create(
+    model="claude-opus-4-7",
+    max_tokens=1024,
+    messages=[
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/jpeg",
+                        "data": image_data,
+                    },
+                },
+                {"type": "text", "text": "Describe this image."},
+            ],
+        }
+    ],
+)
+```
+
+**2. URL reference** — let Claude fetch the image from a public URL:
+
+```python
+message = client.messages.create(
+    model="claude-opus-4-7",
+    max_tokens=1024,
+    messages=[
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "url",
+                        "url": "https://example.com/property.jpg",
+                    },
+                },
+                {"type": "text", "text": "Describe this image."},
+            ],
+        }
+    ],
+)
+```
+
+**3. Files API** — upload once, reference by `file_id` in many requests:
+
+```python
+# Upload the image once
+with open("property.jpg", "rb") as f:
+    file_upload = client.beta.files.upload(
+        file=("property.jpg", f, "image/jpeg")
+    )
+
+# Reference it by file_id thereafter
+message = client.beta.messages.create(
+    model="claude-opus-4-7",
+    max_tokens=1024,
+    betas=["files-api-2025-04-14"],
+    messages=[
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "image",
+                    "source": {"type": "file", "file_id": file_upload.id},
+                },
+                {"type": "text", "text": "Describe this image."},
+            ],
+        }
+    ],
+)
+```
+
+> 💡 **When to prefer the Files API:** In multi-turn conversations and agentic workflows, each request resends the full conversation history. If images are base64-encoded, the full image bytes are included on **every turn**, ballooning request size and latency. Uploading once via the Files API and referencing by `file_id` keeps payloads small regardless of how many images accumulate.
+
+### Image Quality Guidelines
+
+For best results, pay attention to:
+
+- **Format** — use JPEG, PNG, GIF, or WebP. Animations aren't supported; only frame one is processed.
+- **Clarity** — avoid blurry or heavily pixelated images.
+- **Legibility** — if text matters, make sure it's large enough to read. Don't crop out key context just to enlarge text.
+- **Pre-resize** — since oversized images get resized server-side, you may end up with less legible text than expected. Resize/crop client-side when you need specific framing.
+
+### Prompting Techniques for Images
+
+The same prompt engineering techniques that work for text also work for images — and simple prompts often produce poor results. Asking *"How many marbles are in this image?"* might yield an incorrect count; asking Claude to follow a methodology dramatically improves accuracy.
+
+> 💡 **Placement matters.** Claude works best when images come **before** text in your message. Images after text or interleaved with text still perform well, but lead with the image when your use case allows.
+
+Ways to improve image analysis accuracy:
+
+- **Provide detailed methodology** — give Claude step-by-step analysis procedures
+- **Use one-shot or multi-shot examples** — include a reference image with a known answer before your target image
+- **Break complex tasks into smaller steps** — rating, classification, and measurement tasks benefit from structured prompts
+
+Example of a methodology-driven prompt for counting:
+
+```
+Analyze this image of marbles and determine the exact count using this methodology:
+
+1. Begin by identifying each unique marble one at a time. Assign each a number
+   as you identify it.
+2. Verify your result by counting with a different method. Start from the
+   bottom-left corner and work row by row, from left to right.
+
+What is the exact, verified number of marbles in this image?
+```
+
+### Real-World Example: Fire Risk Assessment
+
+A practical application: automating fire risk assessments for home insurance using satellite imagery instead of sending inspectors on-site. The system analyzes aerial images to identify dense tree cover near the residence, difficult access routes for emergency services, and branches overhanging the roof.
+
+Rather than a simple *"provide a fire risk score,"* break the analysis into explicit steps:
+
+```
+Analyze the attached satellite image of a property with these specific steps:
+
+1. Residence identification: Locate the primary residence on the property by
+   looking for:
+   - The largest roofed structure
+   - Typical residential features (driveway connection, regular geometry)
+   - Distinction from other structures (garages, sheds, pools)
+
+2. Tree overhang analysis: Examine all trees near the primary residence:
+   - Identify any trees whose canopy extends directly over any portion of the
+     roof
+   - Estimate the percentage of roof covered by overhanging branches
+     (0-25%, 25-50%, 50-75%, 75%+)
+   - Note particularly dense areas of overhang
+
+3. Fire risk assessment: For any overhanging trees, evaluate:
+   - Potential wildfire vulnerability (ember catch points, continuous fuel
+     paths to structure)
+   - Proximity to chimneys, vents, or other roof openings if visible
+   - Areas where branches create a "bridge" between wildland vegetation and
+     the structure
+
+4. Defensible space identification: Assess the property's overall vegetative
+   structure:
+   - Identify if trees connect to form a continuous canopy over or near the
+     home
+   - Note any obvious fuel ladders (vegetation that can carry fire from ground
+     to tree to roof)
+
+5. Fire risk rating: Based on your analysis, assign a Fire Risk Rating from
+   1-4:
+   - Rating 1 (Low Risk): No tree branches overhanging the roof, good
+     defensible space around the home
+   - Rating 2 (Moderate Risk): Minimal overhang (<25% of roof), some
+     separation between tree canopies
+   - Rating 3 (High Risk): Significant overhang (25-50% of roof), connected
+     tree canopies, multiple vulnerability points
+   - Rating 4 (Severe Risk): Extensive overhang (>50% of roof), dense
+     vegetation against structure
+
+For each item above (1-5), write one sentence summarizing your findings, with
+your final response being the numerical rating.
+```
+
+This structured approach turns a subjective question into a deterministic analysis pipeline — much more reliable than a single open-ended prompt.
+
+### Vision Limitations
+
+Claude's vision is strong but not perfect. Known limitations:
+
+| Limitation | What it means |
+|---|---|
+| **People identification** | Claude refuses to name individuals in images. This is a policy constraint, not a technical one. |
+| **Low-quality images** | Claude may hallucinate or err on blurry, rotated, or very small images (under 200 px). |
+| **Spatial reasoning** | Claude struggles with precise localization — reading analog clocks, describing exact chess positions, measuring distances in images. |
+| **Counting** | Approximate counts are reliable; exact counts of many small objects often are not. Use the methodology prompt pattern above to improve accuracy. |
+| **AI-generated image detection** | Claude cannot reliably tell whether an image is AI-generated. Don't use it for deepfake or synthetic media detection. |
+| **Inappropriate content** | Images violating the Acceptable Use Policy are refused. |
+| **Medical diagnostics** | Claude can discuss medical images in general terms but is **not** designed to interpret complex diagnostic scans (CT, MRI). Outputs are not a substitute for professional medical advice. |
+
+Always review and verify Claude's image interpretations for high-stakes use cases. Human oversight is essential where precision matters.
+
+---
+
+## PDF Support
+
+Claude can process PDF files directly, making it a powerful tool for document analysis. PDF support piggybacks on Claude's vision capabilities — each page is processed as both text **and** an image, which is why Claude can understand charts, diagrams, tables, and visual layouts, not just raw text.
+
+Common use cases:
+
+- Analyzing financial reports and understanding embedded charts and tables
+- Extracting key information from legal documents
+- Translation assistance for scanned or typeset documents
+- Converting document information into structured formats
+
+> 💡 Because PDFs leverage vision, they're subject to the same [vision limitations](#vision-limitations) — spatial reasoning constraints, people identification refusals, and so on.
+
+This feature is eligible for Zero Data Retention (ZDR). With a ZDR arrangement, data sent through PDF support is not stored after the API response is returned.
+
+### PDF Requirements and Limits
+
+| Requirement | Limit |
+|---|---|
+| Maximum request size | 32 MB (varies by platform) |
+| Maximum pages per request (200k-context models) | 100 |
+| Maximum pages per request (other models) | 600 |
+| Format | Standard PDF — **no passwords or encryption** |
+
+Both limits apply to the **entire request payload**, including any text prompts and other content sent alongside the PDF.
+
+> ⚠️ **Dense PDFs can exceed context before hitting the page limit.** PDFs with many small-font pages, complex tables, or heavy graphics can fill the context window well before you reach 600 pages. Large PDFs may also fail before reaching the page limit even when using the Files API. Strategies: split documents into sections, or downsample embedded images before processing (since each page becomes an image).
+
+### How PDF Processing Works
+
+When you send a PDF to Claude, three things happen server-side:
+
+1. **Content extraction** — each page is converted into an image, and the text from each page is extracted alongside that image.
+2. **Joint analysis** — Claude analyzes the text and image representation together. This is why it can answer questions about charts, diagrams, and visual layout — not just typed words.
+3. **Response** — Claude responds referencing both textual and visual content as needed.
+
+This dual-representation model is also why PDFs cost what they do (see [Cost Estimation](#cost-estimation) below).
+
+### Sending PDFs: Three Methods
+
+Like images, you can send PDFs to Claude in three ways. Pick based on how often you'll reuse the PDF and how large your requests are.
+
+**1. URL reference** — simplest option when the PDF is publicly hosted:
+
+```python
+import anthropic
+
+client = anthropic.Anthropic()
+message = client.messages.create(
+    model="claude-opus-4-7",
+    max_tokens=1024,
+    messages=[
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "document",
+                    "source": {
+                        "type": "url",
+                        "url": "https://example.com/report.pdf",
+                    },
+                },
+                {"type": "text", "text": "What are the key findings in this document?"},
+            ],
+        }
+    ],
+)
+```
+
+**2. Base64-encoded** — for local files or when a URL isn't available:
+
+```python
+import base64
+
+with open("earth.pdf", "rb") as f:
+    pdf_data = base64.standard_b64encode(f.read()).decode("utf-8")
+
+message = client.messages.create(
+    model="claude-opus-4-7",
+    max_tokens=1024,
+    messages=[
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "document",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "application/pdf",
+                        "data": pdf_data,
+                    },
+                },
+                {"type": "text", "text": "Summarize the document in one sentence."},
+            ],
+        }
+    ],
+)
+```
+
+> 💡 Note the differences from image requests: `type` is `"document"` (not `"image"`), and `media_type` is `"application/pdf"`.
+
+**3. Files API** — upload once, reference by `file_id` in many requests:
+
+```python
+# Upload the PDF once
+with open("document.pdf", "rb") as f:
+    file_upload = client.beta.files.upload(
+        file=("document.pdf", f, "application/pdf")
+    )
+
+# Reference by file_id thereafter
+message = client.beta.messages.create(
+    model="claude-opus-4-7",
+    max_tokens=1024,
+    betas=["files-api-2025-04-14"],
+    messages=[
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "document",
+                    "source": {"type": "file", "file_id": file_upload.id},
+                },
+                {"type": "text", "text": "What are the key findings in this document?"},
+            ],
+        }
+    ],
+)
+```
+
+> 💡 **When to prefer the Files API:** For large or frequently-used PDFs. In multi-turn conversations, base64-encoded PDFs are resent in full on every turn, which inflates request size and latency. Files API references stay small regardless of conversation length.
+
+### What Claude Can Extract
+
+Because PDFs are processed as text + image, Claude handles the full range of document content:
+
+- **Text content** throughout the document, including headers, footnotes, and body text
+- **Images and charts** embedded in the PDF — Claude can describe, interpret, and reason about them
+- **Tables** and their data relationships — row/column structure, cell values, summaries
+- **Document structure and formatting** — section hierarchy, layout conventions, visual emphasis
+- **Diagrams and figures** — flowcharts, architecture diagrams, scientific illustrations
+
+This makes Claude a one-stop solution for document extraction whether you need summaries, structured data, specific fact retrieval, or visual interpretation.
+
+### Cost Estimation
+
+Each page of a PDF contributes tokens in two ways:
+
+| Source | Approximate tokens per page |
+|---|---|
+| Text extraction | 1,500–3,000 (depends on content density) |
+| Image rendering | Calculated using [image tokenization](#image-sizing-and-tokenization): `(width × height) / 750`, capped per model |
+
+Standard API pricing applies — there are no additional fees for PDF processing itself. Use the token counting API to estimate costs for your specific PDFs before running them in bulk.
+
+> 💡 For a rough mental model: a standard 10-page business report with embedded charts might run somewhere in the 25–50k token range on input. Dense legal or academic PDFs with small fonts and complex layouts will trend higher.
+
+### Platform Support and Bedrock Caveat
+
+PDF support is available across:
+
+- **Direct Claude API** — full feature support, all active models
+- **Google Vertex AI** — full feature support
+- **Amazon Bedrock** — supported with important caveats (see below)
+
+> ⚠️ **Amazon Bedrock Converse API gotcha:** The Bedrock Converse API has two PDF processing modes. To get Claude's full **visual** PDF understanding (charts, graphs, layouts), you **must enable citations**. Without citations enabled, Converse falls back to basic text extraction only — Claude won't see the images or charts at all. Token usage differs dramatically between the modes: a 3-page PDF uses ~1,000 tokens in text-only mode vs ~7,000 tokens with full visual understanding.
+
+On Bedrock, if you need visual PDF analysis **without** forced citations, use the InvokeModel API instead — it gives you full control over PDF processing without requiring citations.
+
+### Optimizing PDF Processing
+
+Best practices for getting reliable results:
+
+- **Place PDFs before text** in your message. Same principle as images — Claude works best when documents come first.
+- **Use standard fonts** and ensure text is clear and legible. OCR on bad-quality scans degrades fast.
+- **Rotate pages to proper upright orientation** before sending. Claude's spatial reasoning is limited, and sideways pages produce worse results.
+- **Use logical page numbers** (as shown in the PDF viewer) in prompts when referring to specific pages. Avoid "the third page of the attachment" phrasing.
+- **Split large PDFs into chunks** when you're bumping against context limits or getting degraded quality on dense documents.
+- **Enable prompt caching** for repeated analysis of the same document.
+
+### Scaling: Caching and Batching
+
+For high-volume document processing, combine PDF support with two other features:
+
+**Prompt caching** — cache a PDF once and reuse it across queries at reduced cost:
+
+```python
+message = client.messages.create(
+    model="claude-opus-4-7",
+    max_tokens=1024,
+    messages=[
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "document",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "application/pdf",
+                        "data": pdf_data,
+                    },
+                    "cache_control": {"type": "ephemeral"},
+                },
+                {"type": "text", "text": "Analyze this document."},
+            ],
+        }
+    ],
+)
+```
+
+**Batch processing** — submit large numbers of PDF analysis jobs asynchronously for 50% cost savings:
+
+```python
+message_batch = client.messages.batches.create(
+    requests=[
+        {
+            "custom_id": "doc1",
+            "params": {
+                "model": "claude-opus-4-7",
+                "max_tokens": 1024,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "document",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": "application/pdf",
+                                    "data": pdf_data,
+                                },
+                            },
+                            {"type": "text", "text": "Summarize this document."},
+                        ],
+                    }
+                ],
+            },
+        }
+        # ... additional requests
+    ]
+)
+```
+
+> 💡 Tool use also pairs well with PDF processing — you can extract specific fields from documents and feed them directly into tool calls for downstream workflows.
+
+---
+
+## Citations
+
+When Claude answers questions based on documents you provide, users might reasonably wonder whether it's actually referencing your source material or just pulling from training data. Citations solve this by letting Claude point to specific passages in your documents — each claim gets linked back to the exact text that supports it, creating a transparent trail from response to source.
+
+Citations are supported on all active models **except Haiku 3**. This feature is eligible for Zero Data Retention (ZDR).
+
+### Why Citations Matter
+
+Without citations, users have no way to verify Claude's claims or understand which parts of the answer came from which document. With citations enabled, Claude's responses become grounded — each factual statement can be traced back to a specific sentence, page, or content block in the source material. This is particularly valuable when:
+
+- Users need to verify information for accuracy
+- You're working with authoritative documents that users should be able to reference
+- Transparency about information sources is critical for the application
+- Users might want to explore the broader context around specific facts
+
+Citations transform Claude from a "black box" answer generator into a transparent research assistant that shows its work.
+
+### Enabling Citations
+
+Add two fields to your document block:
+
+```python
+{
+    "type": "document",
+    "source": {
+        "type": "base64",
+        "media_type": "application/pdf",
+        "data": file_bytes,
+    },
+    "title": "earth.pdf",                    # readable name for the document
+    "context": "NASA publication, 2024",     # optional metadata (not cited)
+    "citations": {"enabled": True}
+}
+```
+
+The fields:
+
+- **`title`** — human-readable document name surfaced in citation output
+- **`context`** (optional) — metadata string passed to the model but never cited from. Use it for anything that shouldn't appear in citations: dates, source provenance, document IDs, stringified JSON. Useful because `title` has a length limit.
+- **`citations: {"enabled": True}`** — turns citations on for this document
+
+> ⚠️ **All-or-none rule:** Citations must be enabled on **all or none** of the documents within a single request. You can't mix cited and uncited documents in the same message.
+
+Full working example:
+
+```python
+import anthropic
+
+client = anthropic.Anthropic()
+
+response = client.messages.create(
+    model="claude-opus-4-7",
+    max_tokens=1024,
+    messages=[
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "document",
+                    "source": {
+                        "type": "text",
+                        "media_type": "text/plain",
+                        "data": "The grass is green. The sky is blue.",
+                    },
+                    "title": "My Document",
+                    "context": "This is a trustworthy document.",
+                    "citations": {"enabled": True},
+                },
+                {"type": "text", "text": "What color is the grass and sky?"},
+            ],
+        }
+    ],
+)
+```
+
+### How Citations Work Under the Hood
+
+Three things happen behind the scenes when you enable citations:
+
+1. **Documents get chunked** into the minimum granularity Claude can cite. Sentence chunking means Claude can cite a single sentence or chain together multiple consecutive sentences to cite a paragraph (or longer).
+2. **Claude generates a response** that interleaves plain text blocks with text blocks that have attached citations. Each citation points to a specific location in the source.
+3. **The API parses citation data** and returns it in a structured format, including the exact `cited_text` so you don't have to look it up yourself.
+
+Chunking behavior depends on document type:
+
+- **PDFs** — text is extracted (per [PDF Support](#pdf-support)) and chunked into sentences. Image citations are not yet supported, so scanned PDFs without extractable text can't be cited.
+- **Plain text** — chunked into sentences.
+- **Custom content** — provided content blocks are used as-is, with no further chunking.
+
+### Document Types
+
+Three document types support citations, each with different chunking and citation formats:
+
+| Type | Best for | Chunking | Citation format |
+|---|---|---|---|
+| **Plain text** | Simple text, prose, RAG chunks where you want sentence-level citations | Sentence | Character indices (0-indexed) |
+| **PDF** | PDF files with extractable text | Sentence | Page numbers (1-indexed) |
+| **Custom content** | Lists, transcripts, bulleted content, manual chunking | No additional chunking | Block indices (0-indexed) |
+
+> 💡 **When to use custom content:** If you want control over citation granularity — e.g. citing specific RAG chunks rather than sentences, or citing individual bullet points or transcript entries — wrap your content in a custom content document. The model cites from your provided blocks as-is.
+
+**Plain text document:**
+
+```python
+{
+    "type": "document",
+    "source": {
+        "type": "text",
+        "media_type": "text/plain",
+        "data": article_text,
+    },
+    "title": "earth_article",
+    "citations": {"enabled": True}
+}
+```
+
+**Custom content document:**
+
+```python
+{
+    "type": "document",
+    "source": {
+        "type": "content",
+        "content": [
+            {"type": "text", "text": "First chunk"},
+            {"type": "text", "text": "Second chunk"},
+        ],
+    },
+    "title": "Document Title",
+    "context": "Context about the document that will not be cited from",
+    "citations": {"enabled": True}
+}
+```
+
+> 💡 `.csv`, `.xlsx`, `.docx`, `.md`, and `.txt` files are **not** supported as document blocks directly. Convert them to plain text and include the extracted content as a plain text document (or a custom content document if you want manual chunking).
+
+### Citation Types and Indices
+
+Each citation includes a `type` field that determines which location fields are present:
+
+| Citation type | Where it comes from | Location fields |
+|---|---|---|
+| `char_location` | Plain text documents | `start_char_index`, `end_char_index` (0-indexed, exclusive end) |
+| `page_location` | PDF documents | `start_page_number`, `end_page_number` (1-indexed, exclusive end) |
+| `content_block_location` | Custom content documents | `start_block_index`, `end_block_index` (0-indexed, exclusive end) |
+
+All citation types also include:
+
+- `cited_text` — the exact text from the source that supports the claim
+- `document_index` — 0-indexed position of the source document across **all** document blocks in the request (spanning all messages)
+- `document_title` — the `title` you assigned when creating the document
+
+Only content in a document's `source` field can be cited. `title` and `context` are passed to the model but never used as cited content.
+
+### Response Structure
+
+With citations enabled, the response becomes a sequence of text blocks — some plain, some with attached citations. Each cited block represents a claim, and the `citations` array on that block lists the supporting passages:
+
+```python
+{
+    "content": [
+        {"type": "text", "text": "According to the document, "},
+        {
+            "type": "text",
+            "text": "the grass is green",
+            "citations": [
+                {
+                    "type": "char_location",
+                    "cited_text": "The grass is green.",
+                    "document_index": 0,
+                    "document_title": "Example Document",
+                    "start_char_index": 0,
+                    "end_char_index": 20,
+                }
+            ],
+        },
+        {"type": "text", "text": " and "},
+        {
+            "type": "text",
+            "text": "the sky is blue",
+            "citations": [
+                {
+                    "type": "char_location",
+                    "cited_text": "The sky is blue.",
+                    "document_index": 0,
+                    "document_title": "Example Document",
+                    "start_char_index": 20,
+                    "end_char_index": 36,
+                }
+            ],
+        },
+        {"type": "text", "text": ". Information from page 5 states that "},
+        {
+            "type": "text",
+            "text": "water is essential",
+            "citations": [
+                {
+                    "type": "page_location",
+                    "cited_text": "Water is essential for life.",
+                    "document_index": 1,
+                    "document_title": "PDF Document",
+                    "start_page_number": 5,
+                    "end_page_number": 6,
+                }
+            ],
+        }
+    ]
+}
+```
+
+This structure is what makes interactive citation UIs possible — you can render each cited block with a hoverable marker, let users click through to the source text, or display the original passage inline.
+
+### Streaming with Citations
+
+When streaming a cited response, citations arrive via a new delta type: `citations_delta`. Each `citations_delta` contains a single citation to append to the `citations` list on the current text content block. Handle these alongside normal `text_delta` events when building streaming citation UIs.
+
+### Citation Token Costs
+
+Citations have a unique cost profile:
+
+- **Input tokens increase slightly** — enabling citations adds system prompt content and chunking overhead.
+- **`cited_text` doesn't count toward output tokens** — the model outputs citations in a standardized internal format that gets parsed into the final structure. The `cited_text` field is provided for convenience.
+- **`cited_text` doesn't count toward input tokens on subsequent turns** either, when the cited response is passed back in conversation history.
+
+This is a meaningful cost advantage over prompt-based approaches that ask Claude to quote source text directly — those quotes count as full output tokens.
+
+### Feature Compatibility
+
+| Feature | Compatible with citations? |
+|---|---|
+| [Prompt caching](#scaling-caching-and-batching) | ✅ Apply `cache_control` to document blocks — citations generated in responses aren't cached, but the underlying documents are |
+| Token counting | ✅ Fully compatible |
+| Batch processing | ✅ Fully compatible |
+| **Structured Outputs** | ❌ **Incompatible** — returns 400 error |
+| Extended thinking | ✅ Compatible |
+
+> ⚠️ **Citations and Structured Outputs don't mix.** If you enable citations on any document and also pass `output_config.format` (or the deprecated `output_format`), the API returns a 400 error. Citations require interleaving citation blocks with text output, which breaks the strict JSON schema constraints of structured outputs.
+
+Caching a cited document works by applying `cache_control` to the document block:
+
+```python
+{
+    "type": "document",
+    "source": {
+        "type": "text",
+        "media_type": "text/plain",
+        "data": long_document,
+    },
+    "citations": {"enabled": True},
+    "cache_control": {"type": "ephemeral"}  # cache the document content
+}
+```
+
+The document content is cached while still allowing citation generation in responses. Subsequent requests against the same document benefit from the cache hit.
+
+### Citations vs Prompt-Based Approaches
+
+Before the citations feature existed, the workaround was to prompt Claude to quote source text inline ("include direct quotes from the document in your answer"). The built-in citations feature has three clear advantages over that approach:
+
+- **Cost savings** — `cited_text` doesn't count toward output tokens, whereas prompt-based quotes count as full output.
+- **Reliability** — citations are parsed into structured response formats and `cited_text` is extracted by the API, so citations are guaranteed to contain valid pointers to the provided documents. Prompt-based quotes can hallucinate or drift from the source.
+- **Quality** — in Anthropic's evaluations, the citations feature was significantly more likely to cite the most relevant quotes from documents compared to prompt-based approaches.
+
+If you're building RAG, knowledge retrieval, or any workflow where users need to verify Claude's answers against source material, the built-in citations feature is almost always the right choice over prompt engineering.
 
 ---
