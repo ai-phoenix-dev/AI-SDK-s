@@ -26,6 +26,11 @@
   - [Option 1: Just Put Everything in the Prompt](#option-1-just-put-everything-in-the-prompt)
   - [Option 2: Retrieval-Augmented Generation (RAG)](#option-2-retrieval-augmented-generation-rag)
   - [How Traditional RAG Actually Works](#how-traditional-rag-actually-works)
+  - [Chunking Strategies](#chunking-strategies)
+  - [Semantic Search and Embeddings](#semantic-search-and-embeddings)
+  - [The RAG Pipeline End-to-End](#the-rag-pipeline-end-to-end)
+  - [Lexical Search and Hybrid Retrieval](#lexical-search-and-hybrid-retrieval)
+  - [Building a Hybrid Retriever](#building-a-hybrid-retriever)
   - [Contextual Retrieval: Anthropic's Improvement on Standard RAG](#contextual-retrieval-anthropics-improvement-on-standard-rag)
   - [Reranking: The Final Layer](#reranking-the-final-layer)
   - [When to Use What](#when-to-use-what)
@@ -1084,9 +1089,617 @@ A standard RAG pipeline has two phases: **indexing** (done once, upfront) and **
 
 > 💡 **Why use both semantic search and BM25?** They catch different kinds of relevance. Embeddings are great for *meaning* — a query about "auto insurance premiums" will match a chunk about "car coverage rates" even with no overlapping words. BM25 is great for *exact matches* — a query for error code `TS-999` will find the chunk that mentions `TS-999` specifically, where an embedding model might miss it. The combination consistently outperforms either approach alone.
 
-### A note on embedding models
+---
 
-Anthropic doesn't produce its own embedding model. For RAG with Claude, you'll use a third-party embedding model — **Voyage AI** and **Google Gemini embeddings** are the two Anthropic specifically recommends based on their testing. Your embedding model choice is independent of your generation model choice (Claude) — you're mixing and matching.
+### Chunking Strategies
+
+How you cut up your documents is one of the biggest levers you have in a RAG pipeline. Good chunks give Claude the context it needs to answer well. Bad chunks send irrelevant material to the prompt, cut sentences in half, or scatter related ideas across multiple retrievals — and the symptoms look identical to "the model is bad at this."
+
+Consider a document with two sections: one on medical research, one on software engineering. A user asks *"How many bugs did engineers fix this year?"* If your chunking strategy puts the word "bug" from the medical section (where it might mean an insect or a virus) in the same chunk as surrounding medical context, your retriever may happily return the *wrong* chunk because it matches the word. The answer Claude produces will be wrong — and the retrieval pipeline is where the failure started, not the model.
+
+There are four main approaches, each with different trade-offs.
+
+#### 1. Size-based chunking
+
+The simplest approach: split the text into equal-length pieces. A 325-character document becomes three chunks of roughly 108 characters each.
+
+Easy to implement, works on any input — but it cuts words mid-sentence, separates headers from their content, and strips context from the surrounding text. The fix is to add **overlap**: each chunk includes some characters from its neighbours, so boundary context isn't lost.
+
+```python
+def chunk_by_char(text, chunk_size=150, chunk_overlap=20):
+    chunks = []
+    start_idx = 0
+
+    while start_idx < len(text):
+        end_idx = min(start_idx + chunk_size, len(text))
+        chunks.append(text[start_idx:end_idx])
+        start_idx = end_idx - chunk_overlap if end_idx < len(text) else len(text)
+
+    return chunks
+```
+
+> ⚠️ **Chunk by tokens, not characters, in production.** Embedding models have token limits (typically 512 to 8,192 tokens depending on the model), not character limits. A quick mental conversion for English: 1 token ≈ 4 characters, or about ¾ of a word. Character-based chunking is fine for learning the mechanics, but production systems should use a tokenizer (e.g., `tiktoken`, or the one shipped with your embedding model) so chunk sizes line up with what the embedder actually sees.
+
+#### 2. Structure-based chunking
+
+Use the document's natural structure — headers, sections, paragraphs — as your chunk boundaries. This produces the cleanest, most meaningful chunks because each one represents a complete logical unit.
+
+```python
+def chunk_by_section(document_text):
+    # Split a markdown document on ## headers
+    pattern = r"\n## "
+    return re.split(pattern, document_text)
+```
+
+This is the best approach when you can rely on structure — well-formatted Markdown, clean HTML, internal company reports with consistent headings. It's useless when your input is a plain-text PDF dump or arbitrary user content with no reliable markers.
+
+#### 3. Sentence-based chunking
+
+A practical middle ground: split on sentence boundaries, then group N sentences into a chunk, optionally with sentence overlap. Works on any text that has punctuation.
+
+```python
+def chunk_by_sentence(text, max_sentences_per_chunk=5, overlap_sentences=1):
+    sentences = re.split(r"(?<=[.!?])\s+", text)
+    chunks = []
+    start_idx = 0
+
+    while start_idx < len(sentences):
+        end_idx = min(start_idx + max_sentences_per_chunk, len(sentences))
+        chunks.append(" ".join(sentences[start_idx:end_idx]))
+        start_idx += max_sentences_per_chunk - overlap_sentences
+
+    return chunks
+```
+
+Good default for prose. Worse for code, tables, or anything without clear sentence structure.
+
+#### 4. Semantic-based chunking
+
+The most sophisticated approach: embed each sentence, measure semantic similarity between consecutive sentences, and start a new chunk when the similarity drops below a threshold. The chunk boundaries line up with actual topic shifts.
+
+This produces the most coherent chunks but is computationally expensive (you're running an embedding model during chunking, not just at retrieval time) and more complex to implement. Worth it for high-value corpora where retrieval quality matters more than preprocessing cost.
+
+#### Recursive chunking: the common production default
+
+One more strategy worth mentioning because it's the go-to in most production systems: **recursive character splitting** (the `RecursiveCharacterTextSplitter` pattern, widely used via LangChain). It tries splitters in order of preference — paragraph breaks first, then sentences, then words, falling back to raw character cuts only as a last resort. You get structure-aware chunks when structure exists, and graceful degradation when it doesn't.
+
+#### How big should chunks be?
+
+Anthropic's canonical guidance: **"no more than a few hundred tokens" per chunk**. In practice, that lands at roughly:
+
+| Chunk size | Best for |
+|---|---|
+| **128–256 tokens** | Fact-based queries, precise keyword matching. Smaller = more focused, but may miss surrounding context. |
+| **256–512 tokens** | General-purpose sweet spot. Most RAG systems live here. |
+| **512–1024 tokens** | Analytical questions, long-form content where flow matters. |
+| **> 1024 tokens** | Rarely worth it. Larger chunks compress more into each embedding, blurring the distinct ideas inside. |
+
+**Overlap** is typically 10–20% of the chunk size. AWS Bedrock's default is 300 tokens with 20% overlap — a reasonable starting baseline if you're not sure.
+
+> 💡 **Pair chunking with Contextual Retrieval.** Chunking is *upstream* of Contextual Retrieval (covered next). No matter which chunking strategy you pick, prepending chunk-specific context via an LLM pass substantially improves retrieval accuracy — it's the technique that matters most for chunk quality, not the splitter itself.
+
+#### Choosing your strategy
+
+Your choice depends on what guarantees you have about your documents:
+
+- **You control the format** (internal reports, company wikis, clean Markdown) → **structure-based**. Best quality, cleanest chunks.
+- **You have general prose** (articles, emails, transcripts) → **sentence-based** or **recursive**. Reliable defaults.
+- **You have arbitrary/mixed content** (code, PDFs, user uploads) → **size-based with overlap**, or **recursive** as an improvement. The reliable fallback that won't break.
+- **You have a small, high-value corpus** and care about accuracy more than preprocessing cost → **semantic-based**.
+
+> 💡 **There's no single "best" strategy.** Run evals on your actual corpus and query patterns. The difference between a good and a bad chunking strategy can swing retrieval accuracy by tens of percentage points — it's worth testing 2–3 approaches before committing.
+
+---
+
+### Semantic Search and Embeddings
+
+Once your documents are chunked, the next question is: *how do you actually find the right chunk when a user asks a question?* The RAG mechanics section introduced **hybrid search** (semantic + BM25) at a high level. This section zooms in on the semantic half — how text gets turned into numbers that can be compared.
+
+#### The search problem
+
+A user asks *"What risks does this company face?"* and you have 50,000 chunks in your knowledge base. Keyword search would look for chunks containing the word "risk" — which might miss chunks that talk about "exposure," "vulnerabilities," or "headwinds" without using the exact word. **Semantic search** solves this by matching on *meaning* rather than exact words.
+
+The mechanism: convert both the question and every chunk into high-dimensional vectors (embeddings), then find the chunks whose vectors are closest to the question's vector. "Closest" here means semantically similar — the geometry of the embedding space encodes meaning.
+
+#### What is a text embedding?
+
+A text embedding is a numerical representation of the meaning of a piece of text. The process:
+
+1. You feed text into an **embedding model**.
+2. The model outputs a long list of numbers (typically 256 to 2048 floats).
+3. Each number represents some learned feature of the text — conceptually, one dimension might capture "how much this text is about science," another "how formal the tone is," another "how concrete vs. abstract the language is."
+
+That intuition is useful but **imprecise by design**. The actual features each dimension represents are learned during training and aren't directly interpretable by humans. You never look at a single number in an embedding and say "that's the sentiment score." The meaning emerges from the *geometry* of the whole vector relative to other vectors.
+
+> ⚠️ **A common misconception.** Some sources say each embedding value "ranges from -1 to +1." This isn't strictly true — raw embedding values can fall outside that range. What *is* typically true is that when embeddings are **L2-normalized** (which most modern embedding models, including Voyage's, do by default), the **cosine similarity** between two embeddings ranges from -1 to +1. The similarity score has that range, not the individual values. Don't rely on the -1/+1 range when validating your embeddings — rely on it when interpreting similarity scores.
+
+#### Voyage AI: the recommended embedding provider for Claude
+
+Anthropic doesn't produce its own embedding model. The officially recommended third-party provider is **Voyage AI**, whose models consistently top general-purpose and domain-specific retrieval benchmarks. **Google's Gemini embeddings** are a second Anthropic-recommended option. Your embedding model choice is independent of your generation model — you're free to mix Voyage embeddings with Claude for generation, or any other combination. You'll need a separate Voyage account and API key (free tier available for experimentation).
+
+Current Voyage models worth knowing:
+
+| Model | When to use |
+|---|---|
+| **`voyage-3-large`** | General-purpose, Anthropic's default recommendation. Excellent multilingual quality. |
+| **`voyage-4-large`** | Newest generation (2025). Best overall quality, shared embedding space with other voyage-4 models. |
+| **`voyage-4`** | Balanced quality and cost. |
+| **`voyage-4-lite`** | Cheap, fast, lower-quality — good for high-volume or latency-sensitive use cases. |
+| **`voyage-code-3`** | Tuned specifically for code retrieval. Use for codebases. |
+| **`voyage-context-3`** | Contextualized chunk embeddings — handles the "chunks lose context" problem automatically, without a separate LLM pass (see the Contextual Retrieval section below). |
+| **`voyage-finance-2`**, **`voyage-law-2`** | Domain-tuned for finance and legal text respectively. |
+
+#### Setup
+
+Getting from zero to your first embedding takes three steps: create a Voyage account, generate an API key, and wire it into your project.
+
+**1. Sign up at Voyage.** Go to [voyageai.com](https://www.voyageai.com/), click **Login** in the top-right corner, and create an account. Free tier credits are included, which is more than enough to experiment.
+
+**2. Create an API key.** Once logged in, open the **API Keys** section in the left nav bar, click **Create new secret key**, give it a descriptive name (e.g. `"Test Key"` or `"rag-experiments"`), and click **Create secret key**. Copy the key immediately — Voyage won't show it again, and if you lose it you'll have to generate a new one.
+
+**3. Add it to your `.env` file.** The variable name must be exactly `VOYAGE_API_KEY` — that's what the Voyage SDK looks for by default.
+
+```bash
+# .env (alongside your notebook)
+ANTHROPIC_API_KEY="sk-ant-..."
+VOYAGE_API_KEY="pa-..."
+```
+
+> ⚠️ **Add `.env` to your `.gitignore`.** API keys committed to GitHub are the single most common way beginners leak credentials. Voyage keys are tied to real billing on paid tiers, and leaked keys get scraped by bots within minutes. If you do push a key by accident, rotate it immediately from the Voyage dashboard.
+
+**4. Install the SDK:**
+
+```bash
+pip install voyageai
+```
+
+**5. Verify it works.** The basic embedding call:
+
+```python
+from dotenv import load_dotenv
+import voyageai
+
+load_dotenv()
+client = voyageai.Client()  # picks up VOYAGE_API_KEY from env
+
+def generate_embedding(text, model="voyage-3-large", input_type="query"):
+    result = client.embed([text], model=model, input_type=input_type)
+    return result.embeddings[0]
+
+# Returns a list of floats — the embedding vector
+query_embedding = generate_embedding("What risks does this company face?")
+print(len(query_embedding))  # 1024 by default for voyage-3-large
+```
+
+If you get back a list of 1024 floats, you're set. If you get an authentication error, double-check that the variable name in `.env` is exactly `VOYAGE_API_KEY` — typos here are a common gotcha.
+
+#### The `input_type` parameter matters more than it looks
+
+Voyage's `input_type` parameter has three valid values: `"query"`, `"document"`, or `None`. Under the hood, Voyage **automatically prepends a different prompt** to your text based on this value, producing embeddings optimized for the retrieval role.
+
+- **Embedding your chunks during indexing?** Use `input_type="document"`.
+- **Embedding the user's question at retrieval time?** Use `input_type="query"`.
+- **Not doing retrieval (just generic similarity)?** Use `input_type=None`.
+
+Mixing these up silently degrades retrieval quality — the embeddings still come back, they just don't line up as well geometrically. A clean pattern:
+
+```python
+# Indexing time — embed once per chunk
+chunk_embeddings = client.embed(
+    chunks,
+    model="voyage-3-large",
+    input_type="document",
+).embeddings
+
+# Query time — embed the user's question
+query_embedding = client.embed(
+    [user_question],
+    model="voyage-3-large",
+    input_type="query",
+).embeddings[0]
+
+# Now compare: cosine similarity between query_embedding and each chunk_embedding
+```
+
+#### Choosing output dimensions
+
+Modern Voyage models (`voyage-3-large` and later) support configurable embedding dimensions via **Matryoshka learning**: 2048, 1024 (default), 512, or 256. Smaller dimensions cost less to store and search but lose some retrieval quality.
+
+A practical rule of thumb:
+
+| Dimensions | Trade-off |
+|---|---|
+| **2048** | Best quality, highest storage cost. Worth it for small-to-medium corpora where quality matters. |
+| **1024** (default) | Sensible baseline. Good quality at reasonable cost. |
+| **512** | ~4× cheaper storage than 2048. Minor quality drop. |
+| **256** | Very cheap. Meaningful quality drop — only worth it at massive scale. |
+
+```python
+result = client.embed(
+    chunks,
+    model="voyage-3-large",
+    input_type="document",
+    output_dimension=512,  # smaller vectors, cheaper storage
+)
+```
+
+#### What you do with the embedding
+
+The embedding itself is just a list of numbers — the real work happens when you **compare** embeddings to find similarity. The next section walks through the full pipeline end-to-end: chunking, embedding, storing, and finally retrieving the right chunks for a user's query.
+
+> 💡 **Want embeddings that already solve the chunk-context problem?** Voyage's `voyage-context-3` model produces **contextualized chunk embeddings** — each chunk is embedded with awareness of its surrounding document context, automatically. It's a drop-in replacement for standard embeddings and eliminates the need for the separate LLM-pass approach described further below. Cheaper and faster than manual Contextual Retrieval, though you trade some customisation.
+
+---
+
+### The RAG Pipeline End-to-End
+
+You now have all the pieces: a way to chunk documents, a way to embed them, and an understanding of why hybrid search beats either semantic or keyword search alone. Here's how they fit together into a complete pipeline, with a concrete worked example.
+
+#### The scenario
+
+Suppose we have an internal company report with two sections — picking up the same "bug" example from the Chunking Strategies section earlier:
+
+- **Section 1: Medical Research** — *"This year saw significant strides in our understanding of XDR-47, a 'bug' we have not seen before."*
+- **Section 2: Software Engineering** — *"This division dedicated significant effort to studying various infection vectors in our distributed systems."*
+
+The user will eventually ask: *"I'm curious about the company. In particular, what did the software engineering dept do this year?"*
+
+Notice the trap — both sections use words that could appear in either context ("bug," "infection vectors"). Keyword search would struggle here. Semantic search is the right tool, and we need to get the *right* chunk back despite the overlapping vocabulary.
+
+#### Step 1: Chunk the source text
+
+From the Chunking Strategies section — we break the document into retrievable pieces. In this case the two sections become our two chunks. A real system would have thousands or millions.
+
+#### Step 2: Generate embeddings
+
+Each chunk gets run through an embedding model that turns it into a vector. Real embedding vectors have 1024 or more dimensions, which is impossible to visualise — so for intuition, let's pretend we have a toy embedding model that returns just **two numbers per chunk**, and we know what each number represents:
+
+- First number: *"how much this text is about medicine"*
+- Second number: *"how much this text is about software engineering"*
+
+> ⚠️ **This is a teaching fiction.** Real embeddings have hundreds or thousands of dimensions, and the meaning of each one is learned during training — not directly interpretable. The two-number version is just to make the geometry visible. The mechanics are identical at scale; the intuition carries over.
+
+For our two chunks, a well-trained toy model might output:
+
+| Chunk | Embedding | Intuition |
+|---|---|---|
+| Medical Research chunk | `[0.97, 0.34]` | Mostly medical, small software undertone (from the word "bug"). |
+| Software Engineering chunk | `[0.30, 0.97]` | Mostly software, small medical undertone (from "infection vectors"). |
+
+#### Normalization
+
+Before storing these, the embedding API performs **L2 normalization** — scaling each vector so its magnitude (length) equals 1. You don't do this yourself; it's handled automatically by the embedding provider.
+
+After normalization, our vectors become:
+
+| Chunk | Normalized embedding |
+|---|---|
+| Medical Research | `[0.944, 0.331]` |
+| Software Engineering | `[0.295, 0.955]` |
+
+Geometrically, every normalized vector now sits on the surface of a unit circle (in 2D) or a unit sphere (in higher dimensions). The only thing distinguishing one vector from another is its **direction** — which is exactly what we want when comparing meaning.
+
+#### Step 3: Store in a vector database
+
+The embeddings get stored in a **vector database** — a specialised database optimised for storing, indexing, and searching through long numerical vectors. Common options:
+
+- **Pinecone** — managed, serverless, widely used in production.
+- **Weaviate** — open-source, strong hybrid search support.
+- **pgvector** — extension for PostgreSQL. Great if you already run Postgres and don't want another service.
+- **Chroma** — lightweight, good for local dev and prototyping.
+- **Qdrant** — open-source with strong performance on large corpora.
+- **Milvus** — distributed, designed for very large scale.
+
+At this point, all the work is preprocessing — it happens once, ahead of time. Now we wait for a query.
+
+#### Step 4: Process the user's query
+
+The user submits: *"I'm curious about the company. In particular, what did the software engineering dept do this year?"*
+
+We run this query through the **same** embedding model used for the chunks (using `input_type="query"` in Voyage, since we're embedding a question rather than a document). Our toy model might output:
+
+- Raw: `[0.10, 0.89]` — low medical score, high software score.
+- Normalized: `[0.112, 0.993]`.
+
+#### Step 5: Find similar embeddings
+
+We send the query embedding to the vector database and ask: *"Which stored chunks are closest to this?"* The database runs similarity calculations across all stored embeddings and returns the top matches — ranked by how similar they are to the query.
+
+In our case, the database returns the Software Engineering chunk as the top match. The Medical Research chunk is much further away in embedding space, even though both chunks contain words that could be confused with the other topic.
+
+#### How similarity is actually measured: cosine similarity
+
+Vector databases use **cosine similarity** to measure how close two embeddings are. It measures the cosine of the angle between two vectors:
+
+- Values range from **-1 to +1**.
+- **Close to 1** → vectors point in nearly the same direction → high similarity.
+- **0** → vectors are perpendicular → no relationship.
+- **Close to -1** → vectors point in opposite directions → very different.
+
+For our toy example:
+
+| Comparison | Cosine similarity |
+|---|---|
+| Query vs. Software Engineering chunk | **0.983** (very high — these belong together) |
+| Query vs. Medical Research chunk | **0.398** (much lower — clearly different topic) |
+
+The database picks the Software Engineering chunk because it has the higher score.
+
+> 💡 **Cosine distance vs. cosine similarity.** You'll often see "cosine distance" in vector DB documentation — it's defined as `1 - cosine_similarity`. So a distance of 0 means perfect match, and larger values mean less similar. It's the same underlying math, just flipped so smaller numbers mean "closer." Use whichever your chosen database expects.
+
+> 💡 **Why cosine and not Euclidean distance?** On L2-normalized vectors, cosine similarity, dot product, and Euclidean distance all produce the **same ranking** — they're mathematically equivalent for ordering purposes. Many vector databases use dot product internally because it's computationally faster, but report results to you as cosine similarity. For raw (non-normalized) embeddings, cosine and Euclidean can give different answers — and cosine is almost always what you want for semantic similarity, because magnitude (how "big" the vector is) doesn't carry meaning in most modern embedding models.
+
+#### Step 6: Construct the final prompt
+
+We take the user's question, stitch in the retrieved chunk as context, and send the whole thing to Claude:
+
+```
+Answer the user's question about the company's annual report.
+
+<user_question>
+I'm curious about the company. In particular, what did the software
+engineering dept do this year?
+</user_question>
+
+<report>
+## Section 2: Software Engineering
+This division dedicated significant effort to studying various
+infection vectors in our distributed systems.
+</report>
+```
+
+Claude generates its answer based only on the retrieved chunk, not the full document. No medical content leaks in, because the retrieval step correctly ruled it out — even though both sections had overlapping vocabulary.
+
+#### The whole pipeline in one view
+
+| Phase | Step | What happens |
+|---|---|---|
+| **Preprocessing** (once) | 1. Chunk | Split documents into retrievable pieces. |
+| | 2. Embed | Run each chunk through an embedding model. |
+| | 3. Store | Put the embeddings in a vector database. |
+| **Query time** (per request) | 4. Embed query | Run the user's question through the same embedding model. |
+| | 5. Retrieve | Ask the database for the top-K chunks closest to the query vector. |
+| | 6. Generate | Pass the question + retrieved chunks to Claude; get the final answer. |
+
+That's a complete RAG pipeline. From here, the rest of the RAG section builds on this foundation — **Lexical search** (next) supplements step 4-5 with exact-term matching; **Contextual Retrieval** improves step 2 by prepending chunk-specific context before embedding; **Reranking** improves step 5 by filtering the initial top-K down to the most relevant. Each of these sits on top of the pipeline above; none of them replaces it.
+
+---
+
+### Lexical Search and Hybrid Retrieval
+
+Semantic search is powerful, but it misses things — particularly **exact matches on specific strings**. Imagine your knowledge base contains a cybersecurity report referencing incident `INC-2023-Q4-011`. A user asks *"What happened with INC-2023-Q4-011?"* — and your semantic retriever returns the cybersecurity section (good), plus a finance section about "Q4 incidents affecting the budget" that never mentions the specific incident ID (not good). Semantic search matched on *concepts* — Q4, incidents — not on the exact identifier the user typed.
+
+This failure mode is common and predictable:
+
+- Product SKUs, error codes, IDs: `TS-999`, `PROD-AXR4-77`, `INC-2023-Q4-011`.
+- Rare proper nouns: specific people, places, acronyms.
+- Technical terms where the exact word matters: `kubelet`, `CVE-2024-3094`, `SIGTERM`.
+
+Semantic search can miss these because the embedding model doesn't have strong signal for strings it never saw much during training. The fix isn't to replace semantic search — it's to add a second retrieval path in parallel and merge the results. This is called **hybrid search**.
+
+#### The hybrid search idea
+
+Run two retrievers side by side over the same corpus:
+
+- **Semantic retrieval** — embedding-based nearest-neighbour search. Catches conceptual matches, paraphrases, and synonyms.
+- **Lexical retrieval** — classic text search that rewards exact term matches. Catches IDs, rare words, technical terms.
+
+Then merge the two result lists into a single ranked set of chunks to pass to Claude. You lose neither advantage.
+
+The dominant algorithm for the lexical half is **BM25**.
+
+#### How BM25 works
+
+**BM25** (Best Match 25) is a ranking function from information retrieval that scores how relevant a document is to a search query, based on exact term matching. It's been the default ranking algorithm in Elasticsearch and Lucene for over a decade. The intuition is simple and the math is tractable.
+
+Given a query, BM25 processes it in four conceptual steps:
+
+**1. Tokenize.** Break the query into individual terms. *"What happened with INC-2023-Q4-011?"* becomes `["what", "happened", "with", "inc-2023-q4-011"]`. In practice you'd also lowercase and optionally remove stopwords.
+
+**2. Count term frequency.** For each term, count how often it appears in each document and across the whole corpus.
+
+**3. Weight terms by rarity (inverse document frequency).** Terms that appear in many documents get low weight — they don't discriminate. Terms that appear in few documents get high weight — they're strong signal. So `"with"` gets basically zero weight (it's in every document), while `"INC-2023-Q4-011"` gets a very high weight (it appears in maybe one chunk, tops).
+
+**4. Score each document.** Combine term frequency and weights to produce a relevance score per document. Return the top-K.
+
+BM25 has two standard tuning parameters you'll see in implementations:
+
+- **`k1`** (typically 1.2–2.0) — controls term-frequency saturation. Repeating a term five times shouldn't score five times higher than once; `k1` controls where the curve flattens.
+- **`b`** (typically 0.75) — controls document-length normalisation. Longer documents are naturally more likely to contain any given term by chance; `b` penalises that.
+
+You rarely need to change these defaults. The `rank_bm25` library's `BM25Okapi` implementation uses `k1=1.5, b=0.75`, which is a solid baseline.
+
+#### Implementation
+
+In Python, the go-to library is **`rank_bm25`**. Here's a minimal setup:
+
+```python
+from rank_bm25 import BM25Okapi
+
+# 1. Chunk your corpus (same chunks you embedded for semantic search)
+chunks = chunk_by_section(text)
+
+# 2. Tokenize each chunk — rank_bm25 expects lists of tokens, not strings
+tokenized_chunks = [chunk.lower().split() for chunk in chunks]
+
+# 3. Build the index
+bm25 = BM25Okapi(tokenized_chunks)
+
+# 4. At query time, tokenize the query the same way
+query = "What happened with INC-2023-Q4-011?"
+tokenized_query = query.lower().split()
+
+# 5. Get scores for every chunk, or just pull the top-N
+top_chunks = bm25.get_top_n(tokenized_query, chunks, n=3)
+
+for chunk in top_chunks:
+    print(chunk[:200], "\n----\n")
+```
+
+Run this on a corpus where the cybersecurity section contains `INC-2023-Q4-011` and semantic search was picking up the finance section by mistake, and BM25 will correctly rank the cybersecurity section first — because only that section contains the rare, highly-weighted identifier.
+
+> 💡 **Use the same preprocessing on both sides.** If you lowercase your chunks before indexing, lowercase the query too. If you strip punctuation from chunks, strip it from the query. BM25 operates on exact token matches, so any mismatch in preprocessing silently hurts recall.
+
+> ⚠️ **`rank_bm25` doesn't scale to massive corpora.** It's fine for prototypes and up to maybe a few hundred thousand chunks, but past that point it gets slow. For larger corpora, look at **BM25S** (a much faster drop-in replacement — `pip install bm25s`), **Elasticsearch** (battle-tested for billions of documents), or the built-in BM25 support in databases like **OpenSearch**, **Postgres + `pg_search`**, or **Weaviate** (which does hybrid search natively).
+
+#### Merging the two result lists
+
+Running semantic search and BM25 separately gets you two ranked lists of chunks. The question is: how do you combine them into a single ranking?
+
+The standard answer is **Reciprocal Rank Fusion (RRF)**. RRF is simple and works well:
+
+```
+RRF_score(doc) = Σ over each ranker r: 1 / (k + rank_r(doc))
+```
+
+Where `k` is a smoothing constant (usually 60) and `rank_r(doc)` is the document's position in ranker `r`'s list. Chunks that rank well in *both* retrievers float to the top; chunks that rank well in only one still make it in but don't dominate.
+
+The beauty of RRF is that it doesn't need either ranker to produce comparable scores — semantic similarity scores (0–1 range) and BM25 scores (unbounded) live in different universes, but RRF only looks at ranks, not raw values.
+
+Many production systems bake this in: **Weaviate's hybrid search** and **Elasticsearch's hybrid queries** both use RRF out of the box. For hand-rolled pipelines, a simple RRF implementation is maybe 20 lines of Python.
+
+#### When to reach for hybrid search
+
+- **Always, if your queries might include IDs, error codes, version strings, or rare proper nouns.** Semantic-only will miss these predictably.
+- **Usually, if you're querying technical documentation.** Function names, config keys, and API endpoints are where BM25 shines.
+- **Sometimes not, if your queries are always natural-language paraphrases of concepts** — a wellness chatbot, a cooking assistant, a general Q&A system over broad knowledge. Here semantic alone often does fine and hybrid adds complexity for little gain.
+- **Anthropic's own guidance lands on hybrid as the baseline** for serious RAG, and the Contextual Retrieval results (covered next) measured hybrid retrieval with both Contextual Embeddings *and* Contextual BM25 — because both sides benefit from context enrichment.
+
+---
+
+### Building a Hybrid Retriever
+
+The previous section introduced RRF and noted that hybrid search is the baseline — this section walks through actually building it. The idea: wrap your semantic index and your BM25 index in a unifying class that forwards every query to both and merges the results with RRF.
+
+#### A shared interface for any search method
+
+The trick that makes this clean is giving every index the **same API**. If `VectorIndex` and `BM25Index` both expose `add_document()` and `search()`, you can swap them in and out of a coordinator without the coordinator caring about the internals.
+
+In Python, you can enforce this with a `Protocol`:
+
+```python
+from typing import Protocol, Dict, Any, List, Tuple
+
+class SearchIndex(Protocol):
+    def add_document(self, document: Dict[str, Any]) -> None: ...
+    def search(self, query_text: str, k: int = 1) -> List[Tuple[Dict[str, Any], float]]: ...
+```
+
+Any class that implements both methods can be passed to the retriever. `VectorIndex`, `BM25Index`, a graph-based index, a keyword lookup — they're all interchangeable from the retriever's perspective.
+
+#### A worked RRF example
+
+Before looking at the code, it helps to see RRF score an actual case. Suppose we search for *"What happened with INC-2023-Q4-011?"* and our two indexes return these rankings:
+
+| Rank | VectorIndex returns | BM25Index returns |
+|---|---|---|
+| 1 | Section 2 | Section 6 |
+| 2 | Section 7 | Section 2 |
+| 3 | Section 6 | Section 7 |
+
+Applying `RRF_score(d) = Σ 1 / (k + rank_i(d))` with `k = 1` (used here for clearer arithmetic — production usually uses `k = 60`):
+
+| Section | VectorIndex rank | BM25 rank | RRF score |
+|---|---|---|---|
+| **Section 2** | 1 | 2 | `1/(1+1) + 1/(1+2)` = **0.833** |
+| **Section 6** | 3 | 1 | `1/(1+3) + 1/(1+1)` = **0.750** |
+| **Section 7** | 2 | 3 | `1/(1+2) + 1/(1+3)` = **0.583** |
+
+The merged ranking is: **Section 2 → Section 6 → Section 7**.
+
+This makes intuitive sense. Section 2 ranked strongly in both indexes, so it floats to the top. Section 6 was BM25's top pick but only third for the vector index — it still makes second overall because one strong ranking is enough to matter. Section 7 was middling in both, so it lands last.
+
+> 💡 **Why `k` smooths the ranks.** RRF uses `1 / (k + rank)` rather than `1 / rank` because `rank = 1` would otherwise dominate everything. With `k = 60`, the scores for ranks 1, 2, 3 become 0.0164, 0.0161, 0.0159 — much closer together, meaning many good rankings can outweigh one great one. With `k = 1`, rank 1 scores 0.5 while rank 2 scores 0.333 — rank 1 dominates more. The larger `k`, the more democratic the fusion.
+
+#### The `Retriever` class
+
+Here's a clean, runnable implementation:
+
+```python
+from typing import Protocol, Dict, Any, List, Tuple
+
+class SearchIndex(Protocol):
+    def add_document(self, document: Dict[str, Any]) -> None: ...
+    def search(self, query_text: str, k: int = 1) -> List[Tuple[Dict[str, Any], float]]: ...
+
+class Retriever:
+    def __init__(self, *indexes: SearchIndex):
+        if not indexes:
+            raise ValueError("At least one index must be provided")
+        self._indexes = list(indexes)
+
+    def add_document(self, document: Dict[str, Any]) -> None:
+        """Add a document to every wrapped index."""
+        for index in self._indexes:
+            index.add_document(document)
+
+    def search(self, query_text: str, k: int = 5, k_rrf: int = 60) -> List[Tuple[Dict[str, Any], float]]:
+        """Query every index and merge results with Reciprocal Rank Fusion."""
+        # Run all indexes — each returns a ranked list of (doc, score) tuples
+        all_results = [index.search(query_text, k=k) for index in self._indexes]
+
+        # Accumulate RRF scores across all indexes
+        # Key each document by something stable — content string works if docs are hashable by content
+        rrf_scores: Dict[str, float] = {}
+        doc_lookup: Dict[str, Dict[str, Any]] = {}
+
+        for results in all_results:
+            for rank, (doc, _score) in enumerate(results, start=1):
+                doc_key = doc["content"]  # use content as the merge key
+                rrf_scores[doc_key] = rrf_scores.get(doc_key, 0.0) + 1.0 / (k_rrf + rank)
+                doc_lookup[doc_key] = doc
+
+        # Sort by RRF score, return top-k
+        ranked = sorted(rrf_scores.items(), key=lambda item: item[1], reverse=True)
+        return [(doc_lookup[key], score) for key, score in ranked[:k]]
+```
+
+Usage looks like this:
+
+```python
+# Build each index separately
+vector_index = VectorIndex(...)
+bm25_index = BM25Index(...)
+
+# Wrap them in a single retriever
+retriever = Retriever(vector_index, bm25_index)
+
+# Populate once — goes to both indexes automatically
+for chunk in chunks:
+    retriever.add_document({"content": chunk})
+
+# Query — gets the merged, RRF-ranked result
+top_chunks = retriever.search("What happened with INC-2023-Q4-011?", k=3)
+for doc, score in top_chunks:
+    print(f"{score:.3f}  {doc['content'][:100]}")
+```
+
+#### What this buys you in practice
+
+Continuing the earlier example: with semantic search alone, querying *"what happened with INC-2023-Q4-011?"* returned the cybersecurity section (correct) plus a financial analysis section that didn't actually mention the incident (wrong). With the hybrid retriever:
+
+- **Section 10: Cybersecurity Analysis — Incident Response Report** (top match)
+- **Section 2: Software Engineering — Project Phoenix Stability Enhancements** (second)
+- **Section 5: Legal Developments** (third, but genuinely relevant)
+
+BM25 pulled the sections that literally contain `INC-2023-Q4-011` up to the top; semantic search provided the conceptual context. The financial analysis section, which neither mentions the incident nor is semantically close to the specific query, drops off the list entirely.
+
+#### Extensibility
+
+The `SearchIndex` protocol is the whole point of the architecture: you can add new search methods without touching the `Retriever`. Want a keyword index for exact phrase matching? A graph-based index that walks entity relationships? A domain-specialised index (code search, legal citations, medical terminology)? Implement `add_document()` and `search()` and pass the new class to the `Retriever` constructor:
+
+```python
+retriever = Retriever(
+    vector_index,
+    bm25_index,
+    graph_index,      # new — entity relationship walks
+    code_index,       # new — AST-aware code search
+)
+```
+
+No changes to the `Retriever`, no changes to the query code. The RRF merge handles arbitrarily many indexes — the scores just accumulate across however many rankings each document appears in.
+
+> 💡 **This is the same pattern as the tool-use agentic loop.** Wrap a bunch of capabilities behind a consistent interface, let a coordinator orchestrate them. For tools, the coordinator is the loop in `run_conversation`; for retrieval, it's the `Retriever.search()` method. Same shape, different layer.
 
 ---
 
@@ -1353,6 +1966,7 @@ That wrapper preserves the malformed payload as data rather than trying to send 
 - **Web search tool** — https://docs.claude.com/en/docs/agents-and-tools/tool-use/web-search-tool
 - **Contextual Retrieval** (Anthropic engineering blog) — https://www.anthropic.com/engineering/contextual-retrieval
 - **Contextual embeddings cookbook** — https://platform.claude.com/cookbook/capabilities-contextual-embeddings-guide
+- **Voyage AI embeddings documentation** — https://docs.voyageai.com/docs/embeddings
 - **Fine-grained tool streaming** — https://docs.claude.com/en/docs/agents-and-tools/tool-use/fine-grained-tool-streaming
 - **Streaming Messages** — https://platform.claude.com/docs/en/build-with-claude/streaming
 - **Advanced tool use** (tool search, programmatic tool calling) — https://www.anthropic.com/engineering/advanced-tool-use
