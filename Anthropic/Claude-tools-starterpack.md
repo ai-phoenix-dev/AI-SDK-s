@@ -21,6 +21,15 @@
 - [A Complete Runnable Example: A Reminder Agent](#a-complete-runnable-example-a-reminder-agent)
 - [Text Editor Tool](#text-editor-tool)
 - [Web Search Tool](#web-search-tool)
+- [RAG and Agentic Search](#rag-and-agentic-search)
+  - [The Large Document Problem](#the-large-document-problem)
+  - [Option 1: Just Put Everything in the Prompt](#option-1-just-put-everything-in-the-prompt)
+  - [Option 2: Retrieval-Augmented Generation (RAG)](#option-2-retrieval-augmented-generation-rag)
+  - [How Traditional RAG Actually Works](#how-traditional-rag-actually-works)
+  - [Contextual Retrieval: Anthropic's Improvement on Standard RAG](#contextual-retrieval-anthropics-improvement-on-standard-rag)
+  - [Reranking: The Final Layer](#reranking-the-final-layer)
+  - [When to Use What](#when-to-use-what)
+  - [Agentic Search (Coming Up)](#agentic-search-coming-up)
 - [Common Gotchas](#common-gotchas)
 - [The Tool Runner: When to Stop Writing the Loop Yourself](#the-tool-runner-when-to-stop-writing-the-loop-yourself)
 - [Fine-Grained Tool Streaming](#fine-grained-tool-streaming)
@@ -978,6 +987,211 @@ Web search works with prompt caching. Adding a `cache_control` breakpoint after 
 
 ---
 
+## RAG and Agentic Search
+
+So far we've seen how Claude can call tools you define, use Anthropic's web search to reach the live internet, and edit files directly. But what about the case where the information Claude needs already exists — it's just locked up in documents you own? A company's internal wiki. A 1,200-page legal contract. Ten years of support tickets. An SEC filing. A codebase.
+
+The answer is some form of **retrieval**: finding the right chunk of information at the right moment and getting it into Claude's context. The two main approaches are **RAG** (a preprocessing pipeline you build once and query many times) and **agentic search** (letting Claude call retrieval tools itself, on demand, during the conversation). This section covers RAG; agentic search is coming up in a future section.
+
+---
+
+### The Large Document Problem
+
+Suppose you have an 800-page financial document and you want to ask Claude *"What risk factors does this company have?"* The information is in the document somewhere, but you need to get it to Claude to answer. How?
+
+You have two fundamentally different options:
+
+1. **Include everything in the prompt.** Dump the whole document in, let Claude read it, ask your question.
+2. **Retrieve only what's relevant.** Pre-process the document into chunks, figure out which chunks answer the question, and only send those.
+
+Which is right depends on how big your knowledge base actually is — and the threshold is higher than most people think.
+
+---
+
+### Option 1: Just Put Everything in the Prompt
+
+The simplest approach: extract all the text from the document and stuff it into your prompt along with the user's question.
+
+```
+Answer the user's question about the financial document.
+
+<user_question>
+{user_question}
+</user_question>
+
+<financial_document>
+{financial_document}
+</financial_document>
+```
+
+This used to be a non-starter because of prompt size limits. That's no longer the default situation. Current Claude models support up to **1 million tokens** of context (about 2,000 pages), which makes a lot of "big" documents fit comfortably.
+
+Anthropic's own guidance is: **if your knowledge base is under ~200,000 tokens (roughly 500 pages), just include it all in the prompt**. Don't build RAG. The simpler approach is the better approach at that scale. Pair it with **prompt caching** and you get the document cached between calls — subsequent queries on the same document run up to 2× faster and cost up to 90% less.
+
+The trade-offs are real but easy to reason about:
+
+- **Cost.** More tokens in, more tokens billed. For frequent queries, prompt caching mostly solves this.
+- **Latency.** Larger prompts take longer to process. Also mostly solved by caching after the first call.
+- **Model focus.** Claude does get somewhat less precise on extremely long prompts — but "extremely long" here means *near the context limit*, not "a few thousand tokens."
+- **Hard ceiling.** Eventually you hit the context limit. A corpus of 100 reports each 500 pages long won't fit.
+
+> 💡 **Default to this approach.** If the full corpus fits, skip RAG entirely. The complexity of a retrieval pipeline isn't justified for knowledge bases you could just paste into a single prompt.
+
+---
+
+### Option 2: Retrieval-Augmented Generation (RAG)
+
+When the corpus is too big to fit, **RAG** (Retrieval-Augmented Generation) is the standard answer. The idea is straightforward: break the knowledge base into smaller chunks ahead of time, and when a user asks a question, search through the chunks and include only the most relevant ones in the prompt.
+
+If someone asks *"What risks does this company face?"*, you'd search your chunks, find the "Risk Factors" section, and include just that chunk in the prompt alongside the question.
+
+**Benefits:**
+
+- Claude focuses only on the most relevant content — less noise, better answers.
+- Scales to knowledge bases far beyond any context window.
+- Works across many documents simultaneously.
+- Smaller prompts mean faster, cheaper requests.
+
+**Challenges:**
+
+- Requires a preprocessing pipeline — you have to set this up once and maintain it.
+- You need a search mechanism that can actually find "relevant" chunks reliably.
+- A retrieved chunk may not contain all the context Claude needs to answer.
+- Chunking is more art than science — split by fixed size? By paragraph? By section? Each option changes what gets retrieved.
+
+The trade-off: **RAG swaps simplicity for scalability.** You accept more upfront engineering in exchange for being able to handle corpora that couldn't possibly fit in a prompt.
+
+---
+
+### How Traditional RAG Actually Works
+
+A standard RAG pipeline has two phases: **indexing** (done once, upfront) and **retrieval** (done at query time).
+
+**Indexing phase:**
+
+1. **Chunk** the corpus — break each document into smaller pieces, typically a few hundred tokens each.
+2. **Embed** each chunk — use an embedding model to convert it into a vector that encodes its meaning.
+3. **Index for lexical search** — build a BM25 index that supports exact keyword matching.
+4. **Store** the embeddings in a vector database and the BM25 index alongside it.
+
+**Retrieval phase (at query time):**
+
+1. **Embed the user's query** using the same embedding model.
+2. **Semantic search** — find the chunks whose embeddings are closest to the query embedding (measures meaning-similarity).
+3. **Lexical search** — use BM25 to find chunks with exact keyword matches.
+4. **Fuse the results** — combine and deduplicate the two lists using a rank fusion technique.
+5. **Pass the top-K chunks** to Claude as context, along with the original question.
+
+> 💡 **Why use both semantic search and BM25?** They catch different kinds of relevance. Embeddings are great for *meaning* — a query about "auto insurance premiums" will match a chunk about "car coverage rates" even with no overlapping words. BM25 is great for *exact matches* — a query for error code `TS-999` will find the chunk that mentions `TS-999` specifically, where an embedding model might miss it. The combination consistently outperforms either approach alone.
+
+### A note on embedding models
+
+Anthropic doesn't produce its own embedding model. For RAG with Claude, you'll use a third-party embedding model — **Voyage AI** and **Google Gemini embeddings** are the two Anthropic specifically recommends based on their testing. Your embedding model choice is independent of your generation model choice (Claude) — you're mixing and matching.
+
+---
+
+### Contextual Retrieval: Anthropic's Improvement on Standard RAG
+
+Here's a problem standard RAG has that the notes only hint at: **chunks lose context when separated from the document they came from.**
+
+Imagine a chunk from an SEC filing that reads:
+
+> *"The company's revenue grew by 3% over the previous quarter."*
+
+On its own, that chunk is nearly useless to a search system. Which company? Which quarter? You can embed that sentence and you can BM25-index it, but if the query is *"What was ACME Corp's Q2 2023 revenue growth?"*, your retrieval is likely to miss this chunk entirely because the chunk doesn't mention "ACME" or "Q2 2023" — that information lives in the document title, headers, or surrounding paragraphs.
+
+**Contextual Retrieval** is Anthropic's solution: before embedding and indexing, **prepend a short, chunk-specific context note** to each chunk that explains where it fits in the broader document. The chunk above becomes:
+
+> *"This chunk is from an SEC filing on ACME Corp's performance in Q2 2023; the previous quarter's revenue was $314 million. The company's revenue grew by 3% over the previous quarter."*
+
+Now the chunk carries its own context. It embeds better, it BM25-matches better, and retrieval accuracy climbs significantly.
+
+### How to generate the contextual notes
+
+You obviously can't write 50,000 of these by hand. You use Claude to generate them. Anthropic's suggested prompt:
+
+```
+<document>
+{{WHOLE_DOCUMENT}}
+</document>
+
+Here is the chunk we want to situate within the whole document:
+<chunk>
+{{CHUNK_CONTENT}}
+</chunk>
+
+Please give a short succinct context to situate this chunk within the overall
+document for the purposes of improving search retrieval of the chunk.
+Answer only with the succinct context and nothing else.
+```
+
+Run this prompt once per chunk. Typical output is 50–100 tokens. Prepend it to the chunk before you embed or BM25-index it.
+
+### The cost
+
+Left naive, this would be expensive — one API call per chunk, each call including the full document. **Prompt caching makes it cheap.** Cache the document once, then reference the cached version for each chunk's context-generation call. Anthropic's own numbers: **~$1.02 per million document tokens** to generate contextualized chunks this way. For most knowledge bases, that's a one-time cost of a few dollars to a few hundred dollars.
+
+### The results
+
+From Anthropic's own testing across codebases, fiction, ArXiv papers, and science papers:
+
+- **Contextual Embeddings alone:** 35% reduction in top-20 retrieval failure rate (5.7% → 3.7%).
+- **Contextual Embeddings + Contextual BM25:** 49% reduction (5.7% → 2.9%).
+
+Those are meaningful numbers — if you're running RAG in production and haven't added contextual retrieval, you're leaving a lot of accuracy on the table.
+
+---
+
+### Reranking: The Final Layer
+
+Initial retrieval often returns more chunks than you want to send to Claude — sometimes hundreds, with varying relevance. **Reranking** is a filtering step that uses a dedicated model to score each chunk's relevance to the specific query, then passes only the top-scoring chunks through.
+
+The pattern:
+
+1. **Initial retrieval** returns a wide net — e.g., top 150 chunks from the embedding/BM25 fusion.
+2. **Pass those chunks + the user's query** to a reranking model (Cohere and Voyage both make rerankers).
+3. **The reranker scores each chunk** for relevance to *this specific query*.
+4. **Keep only the top-K** (e.g., top 20) and pass those to Claude.
+
+Adding reranking on top of Contextual Retrieval pushes the retrieval failure rate down further: **67% reduction overall** (5.7% → 1.9%) in Anthropic's testing.
+
+The trade-off is latency and cost — the reranker is another API call that scores all the candidates in parallel but still adds a step. For most production systems the accuracy win is worth it; for low-latency chat it might not be.
+
+---
+
+### When to Use What
+
+A rough decision tree for knowledge-augmented Claude applications:
+
+| Situation | Approach |
+|---|---|
+| Corpus fits in context (~500 pages or under) | Just include it all + prompt caching |
+| Corpus is too large to fit | Standard RAG (embeddings + BM25 hybrid) |
+| Standard RAG is missing relevant chunks | Add **Contextual Retrieval** |
+| Still returning too many irrelevant chunks | Add **reranking** as a final filter |
+| You need *live web* info, not your own docs | Use the **web search tool** instead |
+| Claude should decide what to retrieve when | **Agentic search** (next section) |
+
+> 💡 **Don't reach for RAG by default.** It's a real engineering effort — chunking strategy, embedding infrastructure, a vector store, evaluation. If your corpus fits in the context window, just include it. If it doesn't fit, start with standard RAG, measure your retrieval accuracy, and layer on Contextual Retrieval and reranking if the accuracy isn't good enough.
+
+### Running evals
+
+One habit worth adopting from the start: **evaluate retrieval accuracy, not just generation quality**. It's easy to look at Claude's final answer and judge the whole system by that, but retrieval failures and generation failures look very similar from the outside. A proper eval measures "for a given query, did the pipeline retrieve the chunks that actually contain the answer?" — independent of what Claude does with them afterwards. Without that separation, you won't know which part of the pipeline to fix when answers are wrong.
+
+---
+
+### Agentic Search (Coming Up)
+
+Everything above is a **pipeline**: chunks, embeddings, retrieval, reranking, all orchestrated by your code. The user asks a question, your code retrieves, Claude generates. One pass, deterministic, fast.
+
+**Agentic search** is a different shape. Instead of your pipeline deciding what to retrieve, you expose retrieval *as a tool* — a search function Claude can call — and let Claude decide when and what to search for during the conversation. Claude might search once, read the results, realise it needs to search again with a refined query, read *those* results, and only then answer. Same agentic loop as the Reminder Agent earlier in this document, just with search as the tool.
+
+This approach is more flexible and often more accurate on complex questions — Claude can adapt its retrieval strategy mid-conversation — but it's also more expensive (multiple LLM calls per answer) and less predictable.
+
+Full section coming when the notes land.
+
+---
+
 ## Common Gotchas
 
 A few things that trip people up on the first real integration:
@@ -1137,6 +1351,8 @@ That wrapper preserves the malformed payload as data rather than trying to send 
 - **Anthropic-schema tools** (bash, text_editor, computer, memory) — https://docs.claude.com/en/docs/agents-and-tools/tool-use/overview
 - **Text editor tool** — https://docs.claude.com/en/docs/agents-and-tools/tool-use/text-editor-tool
 - **Web search tool** — https://docs.claude.com/en/docs/agents-and-tools/tool-use/web-search-tool
+- **Contextual Retrieval** (Anthropic engineering blog) — https://www.anthropic.com/engineering/contextual-retrieval
+- **Contextual embeddings cookbook** — https://platform.claude.com/cookbook/capabilities-contextual-embeddings-guide
 - **Fine-grained tool streaming** — https://docs.claude.com/en/docs/agents-and-tools/tool-use/fine-grained-tool-streaming
 - **Streaming Messages** — https://platform.claude.com/docs/en/build-with-claude/streaming
 - **Advanced tool use** (tool search, programmatic tool calling) — https://www.anthropic.com/engineering/advanced-tool-use
