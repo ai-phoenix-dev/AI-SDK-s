@@ -58,6 +58,36 @@ Practical notes on advanced Claude API features — how they work, when to use t
   - [Citation Token Costs](#citation-token-costs)
   - [Feature Compatibility](#feature-compatibility)
   - [Citations vs Prompt-Based Approaches](#citations-vs-prompt-based-approaches)
+- [Prompt Caching](#prompt-caching)
+  - [Why Prompt Caching Exists](#why-prompt-caching-exists)
+  - [How Prompt Caching Works](#how-prompt-caching-works)
+  - [Automatic Caching (Recommended Default)](#automatic-caching-recommended-default)
+  - [Explicit Cache Breakpoints](#explicit-cache-breakpoints)
+  - [The 20-Block Lookback Window](#the-20-block-lookback-window)
+  - [Cache Hierarchy: Tools → System → Messages](#cache-hierarchy-tools--system--messages)
+  - [Minimum Cacheable Tokens](#minimum-cacheable-tokens)
+  - [Cache Pricing](#cache-pricing)
+  - [1-Hour Extended Cache](#1-hour-extended-cache)
+  - [Tracking Cache Performance](#tracking-cache-performance)
+  - [What Invalidates the Cache](#what-invalidates-the-cache)
+  - [What Cannot Be Cached](#what-cannot-be-cached)
+  - [Caching with Thinking Blocks](#caching-with-thinking-blocks)
+  - [Common Mistakes and Troubleshooting](#common-mistakes-and-troubleshooting)
+  - [Best Practices](#best-practices-1)
+- [Files API and Code Execution](#files-api-and-code-execution)
+  - [Files API: Overview](#files-api-overview)
+  - [Uploading Files](#uploading-files)
+  - [Referencing Files in Messages](#referencing-files-in-messages)
+  - [Managing and Downloading Files](#managing-and-downloading-files)
+  - [Files API Limits](#files-api-limits)
+  - [Code Execution Tool: Overview](#code-execution-tool-overview)
+  - [Tool Versions](#tool-versions)
+  - [The Container Environment](#the-container-environment)
+  - [Combining Files API with Code Execution](#combining-files-api-with-code-execution)
+  - [Retrieving Generated Files](#retrieving-generated-files)
+  - [Container Reuse](#container-reuse)
+  - [Code Execution Pricing](#code-execution-pricing)
+  - [Use Cases Beyond Data Analysis](#use-cases-beyond-data-analysis)
 
 ---
 
@@ -1311,5 +1341,653 @@ Before the citations feature existed, the workaround was to prompt Claude to quo
 - **Quality** — in Anthropic's evaluations, the citations feature was significantly more likely to cite the most relevant quotes from documents compared to prompt-based approaches.
 
 If you're building RAG, knowledge retrieval, or any workflow where users need to verify Claude's answers against source material, the built-in citations feature is almost always the right choice over prompt engineering.
+
+---
+
+## Prompt Caching
+
+Prompt caching speeds up Claude's responses and reduces cost by reusing computational work from previous requests. Instead of reprocessing the same content on every call, Claude can store the preprocessing work and reuse it when the same prefix appears in a later request. This is one of the highest-leverage optimizations available on the API — a system prompt that used to cost you full input tokens on every turn can drop to 10% of that price on cache hits.
+
+This feature is supported on **all active Claude models** and is eligible for Zero Data Retention.
+
+### Why Prompt Caching Exists
+
+When you send a message to Claude, the model doesn't immediately generate a response. It tokenizes the prompt, builds embeddings, and runs context analysis — a significant amount of preprocessing — before generating even the first output token. Without caching, all that work is discarded after the response completes.
+
+That becomes wasteful fast. Picture a chatbot with a 5,000-token system prompt full of instructions. On every user turn, you resend those 5,000 tokens and Claude re-processes them from scratch. The system prompt never changed — you just paid full price to have it re-read.
+
+Prompt caching solves this by letting Claude remember the **computed state** of parts of your prompt. The content you send is identical either way; caching just avoids redoing work Claude already did.
+
+> 💡 **Mental model:** Prompt caching is an efficiency layer, not a memory system. It doesn't change what Claude knows — assistant messages in your conversation history do that. Caching changes what Claude has to **re-process** vs what it can **reuse**. Both are needed: think of assistant messages as handing Claude a book, and caching as saying "you've already read chapters 1–5, pick up at chapter 6."
+
+### How Prompt Caching Works
+
+There are two ways to enable caching:
+
+| Approach | How to use | Best for |
+|---|---|---|
+| **Automatic caching** (recommended default) | Single `cache_control` field at the top level of the request | Multi-turn conversations where the cache point should move forward automatically |
+| **Explicit cache breakpoints** | `cache_control` placed directly on individual content blocks | Fine-grained control when different sections change at different frequencies |
+
+Both use the same underlying infrastructure. On a cache miss, the full prompt is processed and the cached prefix is written. On a cache hit, the cached prefix is reused and only the new content is processed.
+
+The default cache TTL is **5 minutes**. The cache is refreshed at no additional cost each time it's hit. Anthropic also offers a 1-hour cache at 2x the write price.
+
+> ⚠️ **Important correction:** The default cache lifetime is **5 minutes, not 1 hour**. The 1-hour TTL is an opt-in extended cache at additional cost. If you've been told caches live for an hour by default, that's outdated.
+
+### Automatic Caching (Recommended Default)
+
+The simplest way to enable caching is a single top-level `cache_control`. The system automatically applies the cache breakpoint to the last cacheable block and moves it forward as the conversation grows.
+
+```python
+import anthropic
+
+client = anthropic.Anthropic()
+
+response = client.messages.create(
+    model="claude-opus-4-7",
+    max_tokens=1024,
+    cache_control={"type": "ephemeral"},
+    system="You are a helpful assistant that remembers our conversation.",
+    messages=[
+        {"role": "user", "content": "My name is Alex. I work on machine learning."},
+        {
+            "role": "assistant",
+            "content": "Nice to meet you, Alex! How can I help with your ML work today?",
+        },
+        {"role": "user", "content": "What did I say I work on?"},
+    ],
+)
+
+print(response.usage.model_dump_json())
+```
+
+How the cache point moves forward in a multi-turn conversation:
+
+| Request | Content | Cache behavior |
+|---|---|---|
+| 1 | System + User(1) + Asst(1) + **User(2)** ◀ cache | Everything written to cache |
+| 2 | System + User(1) + Asst(1) + User(2) + Asst(2) + **User(3)** ◀ cache | System–User(2) read from cache; Asst(2) + User(3) written |
+| 3 | System + … + User(3) + Asst(3) + **User(4)** ◀ cache | Through User(3) read; Asst(3) + User(4) written |
+
+You don't need to update `cache_control` markers as the conversation grows — the breakpoint automatically tracks the last cacheable block in each request.
+
+To use a 1-hour TTL instead of the 5-minute default:
+
+```python
+cache_control={"type": "ephemeral", "ttl": "1h"}
+```
+
+> 💡 Automatic caching is available on the Claude API and Azure AI Foundry (preview). Amazon Bedrock and Google Vertex AI support is coming later — until then, use explicit breakpoints on those platforms.
+
+### Explicit Cache Breakpoints
+
+Place `cache_control` directly on individual content blocks for fine-grained control. This is useful when you need to cache different sections that change at different frequencies — tools rarely change, system prompts change occasionally, conversation history grows on every turn.
+
+Caching a system prompt:
+
+```python
+params["system"] = [
+    {
+        "type": "text",
+        "text": system_prompt_text,
+        "cache_control": {"type": "ephemeral"}
+    }
+]
+```
+
+Caching tool definitions — apply `cache_control` to the **last** tool in the list. The cache covers everything up to and including that point:
+
+```python
+if tools:
+    tools_clone = tools.copy()
+    last_tool = tools_clone[-1].copy()
+    last_tool["cache_control"] = {"type": "ephemeral"}
+    tools_clone[-1] = last_tool
+    params["tools"] = tools_clone
+```
+
+Caching conversation history — apply `cache_control` to the assistant turn that marks the end of the stable prefix:
+
+```python
+messages = [
+    {"role": "user", "content": "Tell me about Tokyo."},
+    {"role": "assistant", "content": "Tokyo is Japan's capital..."},
+    {"role": "user", "content": "What's the food like?"},
+    {
+        "role": "assistant",
+        "content": "Tokyo is a food paradise...",
+        "cache_control": {"type": "ephemeral"}  # ← cache up to here
+    },
+    {"role": "user", "content": "Recommend a restaurant."}   # new turn, not cached
+]
+```
+
+Next request, you move the cache marker to the new assistant turn and the prior exchange stays cached.
+
+You can have **up to 4 cache breakpoints** in a single request — enough to cache tools, system prompt, and two separate points in conversation history independently.
+
+> 💡 **Breakpoints themselves don't cost anything.** You pay only for cache writes (1.25x base input for 5m, 2x for 1h) and reads (0.1x base input). Adding more breakpoints just gives you control over what sections can be cached independently.
+
+### The 20-Block Lookback Window
+
+This is the single most important mechanic to understand about explicit breakpoints, and one of the biggest gotchas.
+
+**How reads and writes actually work:**
+
+1. **Writes happen only at your breakpoint.** Marking a block with `cache_control` writes exactly one cache entry — a hash of the prefix ending at that block. The system never writes entries for earlier positions.
+2. **Reads look backward for entries prior requests wrote.** On each request, the system computes the prefix hash at your breakpoint and checks for a cached entry. If none exists, it walks backward one block at a time, checking whether the prefix hash at each earlier position matches something in the cache.
+3. **The lookback window is 20 blocks.** If no matching entry is found within 20 positions, the search stops (or resumes at the next explicit breakpoint, if any).
+
+**Why this matters:** In a growing conversation, each new turn pushes older content further back. If your breakpoint sits more than 20 blocks past the last cache write, the lookback window misses it — and you pay for a fresh cache write even though stable content is sitting there.
+
+**The fix for long conversations:** Add a second breakpoint closer to the expected gap position, so a write accumulates there before you need it.
+
+### Cache Hierarchy: Tools → System → Messages
+
+Claude processes request components in a strict order:
+
+```
+tools → system → messages
+```
+
+Cache breakpoints follow this hierarchy. Content before the breakpoint is cached; content after is processed normally.
+
+Changes at one level invalidate that level **and all subsequent levels**:
+
+| What changes | Tools cache | System cache | Messages cache |
+|---|---|---|---|
+| Tool definitions (names, descriptions, parameters) | ✘ | ✘ | ✘ |
+| Web search or citations toggle | ✓ | ✘ | ✘ |
+| Speed setting (`fast` vs standard) | ✓ | ✘ | ✘ |
+| `tool_choice` parameter | ✓ | ✓ | ✘ |
+| Adding/removing images | ✓ | ✓ | ✘ |
+| Thinking parameters (enable/disable, budget) | ✓ | ✓ | ✘ |
+
+This is why tools and system prompts are typically the highest-value cache targets — they change least often and sit earliest in the hierarchy, so they're least likely to get invalidated.
+
+### Minimum Cacheable Tokens
+
+The cache has a **minimum threshold** that varies by model. Prompts below the threshold are silently not cached — no error, but `cache_creation_input_tokens` and `cache_read_input_tokens` both return 0.
+
+| Model | Minimum cacheable tokens |
+|---|---|
+| Claude Opus 4.7, 4.6, 4.5, Mythos Preview | 4,096 |
+| Claude Haiku 4.5 | 4,096 |
+| Claude Sonnet 4.6 | 2,048 |
+| Claude Sonnet 4.5, 4, Opus 4.1, 4, Sonnet 3.7 | 1,024 |
+| Claude Haiku 3.5 | 2,048 |
+
+> 💡 If your prompt falls just short of the minimum, it's often worth expanding the cached content (adding more examples, more context) to cross the threshold. Cache reads cost 10% of normal input tokens, so reaching the minimum pays off quickly on any repeatedly-reused prompt.
+
+### Cache Pricing
+
+Cache writes cost **more** than normal input tokens; reads cost **much less**. The multipliers are the same across models — what varies is the base rate.
+
+| Operation | Multiplier on base input rate |
+|---|---|
+| Base input (uncached) | 1.0x |
+| 5-minute cache write | 1.25x |
+| 1-hour cache write | 2.0x |
+| Cache read (hit or refresh) | 0.1x |
+
+Per-million-token rates for common models:
+
+| Model | Base input | 5m write | 1h write | Cache hit | Output |
+|---|---|---|---|---|---|
+| Claude Opus 4.7 | $5 | $6.25 | $10 | $0.50 | $25 |
+| Claude Opus 4.6 | $5 | $6.25 | $10 | $0.50 | $25 |
+| Claude Sonnet 4.6 | $3 | $3.75 | $6 | $0.30 | $15 |
+| Claude Haiku 4.5 | $1 | $1.25 | $2 | $0.10 | $5 |
+
+> 💡 **Break-even math:** A 5-minute cache write costs 1.25x, but a cache read costs 0.1x. So the first request pays a 25% premium to cache; every subsequent hit is 90% off. You break even after the **second** request and save dramatically beyond that.
+
+### 1-Hour Extended Cache
+
+If 5 minutes is too short for your traffic pattern, opt into the 1-hour cache by adding `ttl`:
+
+```python
+"cache_control": {
+    "type": "ephemeral",
+    "ttl": "1h"
+}
+```
+
+**When to use which:**
+
+| Use case | Recommended TTL |
+|---|---|
+| Frequently used system prompts (hit more often than every 5 min) | **5 minutes** — refreshes free on each hit |
+| Agentic side-tasks that run longer than 5 min | **1 hour** |
+| Long chat conversations where users may not respond within 5 min | **1 hour** |
+| Rate-limit-sensitive workloads | **1 hour** (cache hits don't count against rate limits) |
+
+You can mix 5-minute and 1-hour breakpoints in the same request, but with one constraint: **1-hour entries must appear before 5-minute entries** in the prompt. Latency is the same either way — the difference is just how long the cached state persists.
+
+### Tracking Cache Performance
+
+Monitor cache behavior via three fields in the response `usage` object:
+
+| Field | Meaning |
+|---|---|
+| `cache_creation_input_tokens` | Tokens written to the cache on this request |
+| `cache_read_input_tokens` | Tokens read from the cache on this request |
+| `input_tokens` | Tokens that weren't read from or used to create a cache — i.e. content **after** the last cache breakpoint |
+
+> ⚠️ **Gotcha:** `input_tokens` is only the tokens **after the last breakpoint**, not your total input. The total is `cache_read + cache_creation + input_tokens`.
+
+Example output patterns:
+
+- **First request (cache miss):** `cache_creation_input_tokens=1772`, `cache_read_input_tokens=0`
+- **Follow-up request (cache hit):** `cache_creation_input_tokens=0`, `cache_read_input_tokens=1772`
+- **Partial hit (system changed, tools stable):** `cache_read_input_tokens=1500` (tools), `cache_creation_input_tokens=800` (new system)
+
+If both are 0, the prompt wasn't cached — usually because it was below the model's minimum token threshold.
+
+### What Invalidates the Cache
+
+The cache is exact-match sensitive — **even a single character change** invalidates it. Common invalidators beyond the obvious content changes:
+
+- `tool_choice` parameter changes
+- Adding or removing images anywhere in the prompt
+- Toggling web search or citations (modifies the implicit system prompt)
+- Switching between `speed: "fast"` and standard speed
+- Changing thinking parameters (enable/disable, budget)
+- Non-tool-result user content with extended thinking enabled (strips all prior thinking blocks)
+
+For languages that randomize JSON key order (Swift, Go), make sure your `tool_use` content block keys have stable ordering — random key order breaks cache matching even when the content is semantically identical.
+
+### What Cannot Be Cached
+
+Most blocks can be cached — tools, system messages, text, images, documents, tool use, and tool results. The exceptions:
+
+- **Thinking blocks** can't be marked directly with `cache_control`, though they **do** get cached as part of the prefix when they appear in previous assistant turns (and count as input tokens when read from cache). See [Extended Thinking with Prompt Caching](#extended-thinking-with-prompt-caching).
+- **Sub-content blocks** like citations — cache the top-level document block instead.
+- **Empty text blocks** can't be cached.
+
+### Caching with Thinking Blocks
+
+When extended thinking is combined with prompt caching:
+
+- Thinking blocks **can** be cached as part of the request prefix during tool use flows, even without explicit `cache_control`.
+- When cached, thinking blocks count as input tokens on cache hit.
+- Cache remains valid when only tool results are added as user messages between turns.
+- Cache gets invalidated when **non-tool-result** user content is added — this strips all prior thinking blocks from context (the new user content designates a new assistant loop).
+- Changing thinking parameters (enable/disable, budget) invalidates message cache breakpoints. System and tool caches survive.
+
+### Common Mistakes and Troubleshooting
+
+**Cache failures are silent.** The request succeeds, but both `cache_creation_input_tokens` and `cache_read_input_tokens` return 0. The most common causes:
+
+| Symptom | Likely cause |
+|---|---|
+| Always 0 on both fields | Below minimum token threshold for the model |
+| Creation tokens every request, never reads | Breakpoint is on content that changes each request (e.g. a block containing a timestamp) |
+| Hits for a while, then misses | Conversation grew more than 20 blocks past the last write — add a second breakpoint |
+| Cache works locally, fails in production | JSON key order randomization (Swift/Go) breaking the hash |
+
+**The breakpoint-on-changing-content trap:** If you put `cache_control` on a block whose content varies between requests (a user message, a timestamped wrapper, per-request context), the prefix hash changes every time. The lookback **doesn't find stable content behind the breakpoint and cache it** — it only finds entries that prior requests wrote at their own breakpoints. Writes happen only at breakpoints.
+
+The fix: place `cache_control` on the last block whose content is **identical** across requests. For a prompt with a static prefix and varying suffix, that's the end of the prefix, not the varying block itself.
+
+### Best Practices
+
+- **Start with automatic caching.** It handles breakpoint placement correctly for the most common case (multi-turn conversations). Reach for explicit breakpoints only when you need different cache lifetimes or frequencies for different sections.
+- **Cache tools and system prompts first** — they're the highest-value targets because they rarely change and sit earliest in the hierarchy.
+- **Place static content at the start of your prompt.** Tools → system → examples → dynamic content → user message. Caching works on prefixes.
+- **Place the breakpoint on the last stable block**, not on the varying suffix. In a growing conversation, that's typically the last assistant turn; in a RAG setup, that's the end of the retrieved context before the user's question.
+- **Verify cache hits via `usage` fields** after deploying. Don't assume caching is working — check the numbers.
+- **If your prompt is close to the minimum threshold**, pad it with useful examples or context rather than accepting an uncached prompt.
+
+> 💡 **Good caching candidates:** 6K-token coding assistant system prompts, 1.7K-token tool schemas, full document contexts for multi-question Q&A, large few-shot example sets. Bad candidates: single short messages, prompts where only the user query changes and nothing else is reused, prompts where the "cached" content actually varies (timestamps, per-request IDs).
+
+---
+
+## Files API and Code Execution
+
+The Files API and the Code Execution tool are two features that pair naturally together. The Files API handles upload, storage, and retrieval of files; Code Execution runs Python and Bash in a sandboxed container. Used together, they turn Claude into a coding assistant that can actually run code against your data — upload a CSV, ask for analysis, and get back plots and reports.
+
+> 💡 Because the code execution container has **no network access**, the Files API is the primary way to get data in and out of the execution environment. If you want Claude to analyze a file, you need to upload it first.
+
+### Files API: Overview
+
+The Files API lets you upload files once and reference them by `file_id` across multiple requests, instead of re-encoding them as base64 every time. This is particularly valuable when:
+
+- The same file gets referenced across many requests (multi-turn Q&A on a document)
+- Files are large enough that base64 encoding bloats request payloads
+- You're working with the code execution tool, which can only see files via `container_upload` references
+
+| Property | Status |
+|---|---|
+| Availability | **Beta** — requires `anthropic-beta: files-api-2025-04-14` header |
+| ZDR eligibility | ❌ **Not** ZDR eligible |
+| Platform support | Claude API and Azure AI Foundry. Not supported on Amazon Bedrock or Google Vertex AI |
+| Rate limits | ~100 file-related API calls per minute during beta |
+
+### Uploading Files
+
+Upload a file once, get back a `file_id`:
+
+```python
+import anthropic
+
+client = anthropic.Anthropic()
+
+uploaded = client.beta.files.upload(
+    file=("document.pdf", open("/path/to/document.pdf", "rb"), "application/pdf"),
+)
+
+print(uploaded.id)  # e.g., "file_011CNha8iCJcU1wXNR6q4V8w"
+```
+
+The response includes metadata:
+
+```python
+{
+    "id": "file_011CNha8iCJcU1wXNR6q4V8w",
+    "type": "file",
+    "filename": "document.pdf",
+    "mime_type": "application/pdf",
+    "size_bytes": 1024000,
+    "created_at": "2025-01-01T00:00:00Z",
+    "downloadable": False
+}
+```
+
+### Referencing Files in Messages
+
+Once uploaded, reference the file by `file_id` using the appropriate content block type for the file:
+
+| File type | Content block type | Used for |
+|---|---|---|
+| PDF, plain text | `document` | Text analysis, document processing |
+| JPEG, PNG, GIF, WebP | `image` | Image analysis, visual tasks |
+| CSV, Excel, JSON, etc. | `container_upload` | Code execution on datasets |
+
+**Document reference (PDF or text):**
+
+```python
+response = client.beta.messages.create(
+    model="claude-opus-4-7",
+    max_tokens=1024,
+    betas=["files-api-2025-04-14"],
+    messages=[
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Please summarize this document."},
+                {
+                    "type": "document",
+                    "source": {
+                        "type": "file",
+                        "file_id": uploaded.id,
+                    },
+                },
+            ],
+        }
+    ],
+)
+```
+
+**Image reference:**
+
+```python
+{
+    "type": "image",
+    "source": {
+        "type": "file",
+        "file_id": "file_011CPMxVD3fHLUhvTqtsQA5w"
+    }
+}
+```
+
+> 💡 For `.csv`, `.xlsx`, `.docx`, `.md`, and `.txt` files that aren't supported as `document` blocks, either (a) convert to plain text and include the content inline, or (b) upload via the Files API and use them with the code execution tool via `container_upload`.
+
+### Managing and Downloading Files
+
+```python
+# List all uploaded files
+files = client.beta.files.list()
+
+# Get metadata for a specific file
+metadata = client.beta.files.retrieve_metadata(file_id)
+
+# Delete a file
+client.beta.files.delete(file_id)
+
+# Download a file (only works for files CLAUDE created)
+content = client.beta.files.download(file_id)
+content.write_to_file("downloaded_file.png")
+```
+
+> ⚠️ **Download restriction:** You can only download files that were **created by Claude** via skills or the code execution tool. Files you uploaded yourself cannot be downloaded back — they're write-only from your side.
+
+### Files API Limits
+
+| Limit | Value |
+|---|---|
+| Maximum file size | 500 MB per file |
+| Total storage per organization | 500 GB |
+| File lifecycle | Files persist until explicitly deleted |
+| Workspace scoping | Files are scoped to the API key's workspace; other keys in the same workspace can access them |
+
+**File API operations are free.** You pay only for file content used in Messages requests (priced as input tokens). Upload, download, list, metadata, and delete are all no-cost operations.
+
+Common errors:
+
+| Error | Cause |
+|---|---|
+| `File not found (404)` | `file_id` doesn't exist or you don't have access |
+| `Invalid file type (400)` | File type doesn't match the content block (e.g., image in a document block) |
+| `File too large (413)` | File exceeds 500 MB limit |
+| `Storage limit exceeded (403)` | Organization has hit 500 GB total |
+
+### Code Execution Tool: Overview
+
+The Code Execution tool is a **server-side tool** — you don't need to implement anything. Include the tool definition in your request, and Claude can optionally run Python and Bash in an isolated Docker container, iterate on results, and return analysis alongside the output.
+
+Key characteristics:
+
+- Runs in a **sandboxed Docker container** with strict isolation
+- **No network access** — can't make external API calls
+- Can execute code **multiple times** during a single response, iteratively building up analysis
+- Results are automatically captured and interpreted by Claude
+- **Free when combined with web search or web fetch**; billed by execution time otherwise
+
+Minimal setup — just add the tool definition:
+
+```python
+response = client.messages.create(
+    model="claude-opus-4-7",
+    max_tokens=4096,
+    messages=[
+        {
+            "role": "user",
+            "content": "Calculate the mean and standard deviation of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]",
+        }
+    ],
+    tools=[{"type": "code_execution_20250825", "name": "code_execution"}],
+)
+```
+
+### Tool Versions
+
+There are three code execution tool versions in play — make sure you use the one that matches your model.
+
+| Version | Capabilities | Available on |
+|---|---|---|
+| `code_execution_20250522` (legacy) | Python only | All supported models |
+| `code_execution_20250825` (current) | Python + Bash + file operations | All supported models |
+| `code_execution_20260120` (latest) | Adds REPL state persistence + programmatic tool calling | Opus 4.5+, Sonnet 4.5+ only |
+
+> ⚠️ **The course notes reference `code_execution_20250522`, which is the legacy Python-only version.** Use `code_execution_20250825` for Bash and file operations — there's no price difference, and the upgrade is a drop-in replacement for existing Python workflows.
+
+When you use `code_execution_20250825`, Claude automatically gains access to two sub-tools:
+
+- `bash_code_execution` — run shell commands
+- `text_editor_code_execution` — view, create, and edit files
+
+### The Container Environment
+
+Specs of the sandboxed container:
+
+| Resource | Value |
+|---|---|
+| Python version | 3.11.12 |
+| Operating system | Linux (x86_64) |
+| Memory | 5 GiB RAM |
+| Disk space | 5 GiB workspace storage |
+| CPU | 1 CPU |
+| Internet access | ❌ **Completely disabled** |
+| External connections | None permitted |
+| Expiration | Containers expire 30 days after creation |
+| Workspace scoping | Scoped to the workspace of the API key |
+
+**Pre-installed Python libraries** — no network, no pip install, so this is what you have to work with:
+
+- **Data science**: pandas, numpy, scipy, scikit-learn, statsmodels
+- **Visualization**: matplotlib, seaborn
+- **File processing**: pyarrow, openpyxl, xlsxwriter, xlrd, pillow, python-pptx, python-docx, pypdf, pdfplumber, pdf2image, reportlab
+- **Math**: sympy, mpmath
+- **Utilities**: tqdm, python-dateutil, pytz, joblib, sqlite, ripgrep, fd, unzip/unrar/7zip
+
+### Combining Files API with Code Execution
+
+The canonical workflow for data analysis:
+
+1. Upload your data file (CSV, Excel, JSON, image) using the Files API
+2. Include a `container_upload` content block in your message with the `file_id`
+3. Add the code execution tool to the request
+4. Claude writes and executes code against your file, iterating as needed
+5. Download any generated outputs (plots, reports) via the Files API
+
+Example — churn analysis on a CSV:
+
+```python
+# 1. Upload the CSV
+file_object = client.beta.files.upload(
+    file=("streaming.csv", open("streaming.csv", "rb"), "text/csv"),
+)
+
+# 2. Request analysis with code execution enabled
+response = client.beta.messages.create(
+    model="claude-opus-4-7",
+    max_tokens=4096,
+    betas=["files-api-2025-04-14"],
+    messages=[
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "text",
+                    "text": """Run a detailed analysis to determine major drivers of churn.
+Your final output should include at least one detailed plot summarizing your findings.""",
+                },
+                {"type": "container_upload", "file_id": file_object.id},
+            ],
+        }
+    ],
+    tools=[{"type": "code_execution_20250825", "name": "code_execution"}],
+)
+```
+
+### Retrieving Generated Files
+
+When Claude creates files during code execution (plots, reports, CSVs), they're saved into the container and registered with the Files API so you can download them. Extract the file IDs from the response and call `files.download()`:
+
+```python
+def extract_file_ids(response):
+    file_ids = []
+    for item in response.content:
+        if item.type == "bash_code_execution_tool_result":
+            content_item = item.content
+            if content_item.type == "bash_code_execution_result":
+                for file in content_item.content:
+                    file_ids.append(file.file_id)
+    return file_ids
+
+# Download everything Claude produced
+for file_id in extract_file_ids(response):
+    metadata = client.beta.files.retrieve_metadata(file_id)
+    content = client.beta.files.download(file_id)
+    content.write_to_file(metadata.filename)
+    print(f"Downloaded: {metadata.filename}")
+```
+
+The response contains multiple block types from a code execution run:
+
+- **Text blocks** — Claude's explanations, narrative, and analysis
+- **`server_tool_use` blocks** — the actual code Claude decided to run
+- **`bash_code_execution_tool_result` / `text_editor_code_execution_tool_result`** — stdout, stderr, return codes, and references to any created files
+
+### Container Reuse
+
+Containers persist for 30 days after creation, and you can reuse a container across multiple API requests by passing its `container_id`. This lets you maintain state — files Claude created in one request remain available in the next.
+
+```python
+# First request creates a file
+response1 = client.messages.create(
+    model="claude-opus-4-7",
+    max_tokens=4096,
+    messages=[{"role": "user", "content": "Save a random number to '/tmp/number.txt'"}],
+    tools=[{"type": "code_execution_20250825", "name": "code_execution"}],
+)
+
+container_id = response1.container.id
+
+# Second request reuses the container and reads the file back
+response2 = client.messages.create(
+    container=container_id,
+    model="claude-opus-4-7",
+    max_tokens=4096,
+    messages=[{"role": "user", "content": "Read '/tmp/number.txt' and square it"}],
+    tools=[{"type": "code_execution_20250825", "name": "code_execution"}],
+)
+```
+
+> 💡 This is useful for long-running analysis sessions where you're iterating on the same dataset across multiple turns, or for agentic workflows where intermediate state matters.
+
+### Code Execution Pricing
+
+Two pricing modes apply:
+
+**Free mode** — when `web_search_20260209` or `web_fetch_20260209` is also included in the request, code execution tool calls are **free** beyond the standard input/output token costs. This is designed to support agent patterns that combine search with computation.
+
+**Billed mode** — when used alone, code execution is billed by **container execution time**, tracked separately from tokens:
+
+| Billing component | Amount |
+|---|---|
+| Minimum execution time | 5 minutes |
+| Free tier per organization | 1,550 hours per month |
+| Overage rate | $0.05 per hour, per container |
+
+> ⚠️ If files are included in the request, execution time is billed **even if the tool isn't invoked** — because files have to be preloaded onto the container regardless.
+
+Usage is tracked in the response:
+
+```python
+"usage": {
+    "input_tokens": 105,
+    "output_tokens": 239,
+    "server_tool_use": {
+        "code_execution_requests": 1
+    }
+}
+```
+
+### Use Cases Beyond Data Analysis
+
+Data analysis on CSVs is the obvious fit, but the Files API + Code Execution combination supports a much broader set of workflows:
+
+- **Image processing and manipulation** — resize, crop, filter, compose
+- **Document parsing and transformation** — extract tables from PDFs, convert formats, restructure data
+- **Mathematical computations and modeling** — symbolic math with sympy, numerical solvers with scipy
+- **Report generation** — custom-formatted PDFs and documents via reportlab, python-docx, or python-pptx
+- **Chart and visualization creation** — matplotlib and seaborn for publication-quality plots
+- **File format conversion** — Excel to CSV, PDF to images, CSV to Parquet
+
+The pattern is consistent: upload inputs → delegate computation to Claude with code execution → download the outputs. Claude becomes a coding assistant that can actually execute and iterate, not just write code you have to run yourself.
+
+> 💡 **When to reach for Agent Skills instead:** If you have a reusable capability — a consistent workflow for a specific file type or task — consider packaging it as an [Agent Skill](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview) rather than prompting from scratch each time. Skills are instructions + scripts + resources that extend Claude's functionality and can be invoked via the code execution tool. See the Claude Code Skills Starterpack for details.
 
 ---
