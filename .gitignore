@@ -1,0 +1,5 @@
+# Local-only SDK Browser app (regenerable — see sdk-application/CLAUDE.md)
+sdk-application/
+
+# Python bytecode
+__pycache__/

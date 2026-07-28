@@ -1,0 +1,53 @@
+AI-SDK-s — AI Development Knowledge Base
+Copyright 2026 AI Phoenix Ltd (Warrick Dixon)
+
+This product includes software and documentation developed by AI Phoenix Ltd.
+
+---
+
+THIRD-PARTY ATTRIBUTIONS
+=========================
+
+Portions of the glossary content and course-note summaries in this repository
+are derived from lab and reading materials in the IBM AI Developer Professional
+Certificate (available on Coursera), which are licensed under the
+Apache License, Version 2.0.
+
+  Source:  IBM AI Developer Professional Certificate — Coursera
+  License: Apache License, Version 2.0
+           http://www.apache.org/licenses/LICENSE-2.0
+
+  Affected files (derived or modified from IBM-licensed material):
+
+    AI Agents,Skills and Models/Glossary.md
+      — Entries sourced from the "Glossary: Agentic AI and Vibe Coding"
+        lab reading have been integrated and in some cases reworded for
+        consistency with the house style of this repository.
+
+    AI Agents,Skills and Models/AI Agents/Overview.md
+      — Section 2 "The Five Types of AI Agent" is derived from IBM course
+        lecture notes; wording has been edited and structured for this
+        reference format.
+      — Section 5 "Agentic AI Frameworks" is derived from the IBM course
+        reading "Agentic AI Frameworks"; wording has been edited and
+        supplemented with original code examples.
+
+  Changes made to IBM-sourced material:
+    - Content has been reformatted into Markdown with headers, tables,
+      and code blocks.
+    - British English spelling conventions have been applied throughout.
+    - Original examples and cross-references to other files in this
+      repository have been added.
+    - Some definitions have been expanded, condensed, or reordered for
+      clarity and consistency.
+
+All other content in this repository is original work by AI Phoenix Ltd
+and is also made available under the Apache License, Version 2.0.
+
+---
+
+You may obtain a copy of the Apache License 2.0 at:
+  http://www.apache.org/licenses/LICENSE-2.0
+
+A full copy of the license is also included in the LICENSE file at the
+root of this repository.

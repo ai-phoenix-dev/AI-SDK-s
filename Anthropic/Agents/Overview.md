@@ -5,7 +5,7 @@
 
 | | |
 |---|---|
-| 🏢 **Organisation** | Dixon AI Ltd |
+| 🏢 **Organisation** | AI Phoenix Ltd |
 | ✍️ **Author** | Warrick Sabatta |
 | 👥 **Contributors** | Rheedan Digmore · Alex Pretorius |
 | 📅 **Date** | 29 March 2026 |
