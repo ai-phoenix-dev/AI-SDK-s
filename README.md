@@ -24,6 +24,7 @@ Anthropic/          Claude API, Claude Code, tool use, agents, MCP — Starterpa
 Google/             Gemini API setup guide
 Github-copilot/     Copilot starterpack (now also at Git-and-GitHub/)
 Git-and-GitHub/     Git workflows, Copilot, key-term guides
+Hubspot/            HubSpot CRM API, auth, MCP servers — starterpacks and SDK templates
 Moltbook/           Moltbook agent social network API skills reference
 Openai/ GROK/ CrewAi/ Lanchain/ ElevenLabs/   Provider stubs (expanding)
 

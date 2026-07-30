@@ -13,7 +13,7 @@
  * ╠══════════════════════════════════════════════════════════════════╣
  * ║                                                                  ║
  * ║   Version:      1.0.0                                            ║
- * ║   Last Updated: 27 July 2026                                     ║
+ * ║   Last Updated: 30 July 2026                                     ║
  * ║   Author:       AI Phoenix                                       ║
  * ║   License:      Internal Use                                     ║
  * ║                                                                  ║
@@ -302,7 +302,56 @@ async function listContactProperties() {
 }
 
 // ====================================================================
-// 10. WEBHOOK RECEIVER (Express) — reference only
+// 10. LEADS — pipeline stages, and creating one against a contact
+// ====================================================================
+// The `leads` object is separate from contacts and deals. The contact is
+// the person; the lead is the work item a rep moves through a pipeline.
+// One contact can have several leads over time.
+//
+// Two rules: stage IDs are per-portal and opaque, so read them rather
+// than hard-coding them; and `leads` is permission-gated more tightly
+// than contacts or deals — a 403 here is usually the key's scopes or the
+// authorising seat, not a wrong path.
+
+async function listLeadPipelineStages() {
+  const data = await hubspotFetch("/crm/v3/pipelines/leads");
+
+  for (const pipeline of data.results) {
+    console.log(`\n${pipeline.label}  (${pipeline.id})`);
+    [...pipeline.stages]
+      .sort((a, b) => a.displayOrder - b.displayOrder)
+      .forEach((s) => console.log(`  ${String(s.id).padEnd(24)} ${s.label}`));
+  }
+}
+
+async function createLeadForContact(contactId, stageId) {
+  // Association type IDs are not guessable and differ per pair of object
+  // types. Look yours up instead of copying a number out of a blog post.
+  const labels = await hubspotFetch("/crm/v4/associations/leads/contacts/labels");
+  const typeId = labels.results[0].typeId;
+
+  const lead = await hubspotFetch(`/crm/objects/${API_VERSION}/leads`, {
+    method: "POST",
+    body: JSON.stringify({
+      properties: {
+        hs_lead_name: "Website enquiry",
+        hs_pipeline_stage: stageId,   // from listLeadPipelineStages()
+        hs_lead_label: "WARM",        // HOT | WARM | COLD
+      },
+      associations: [
+        {
+          to: { id: contactId },
+          types: [{ associationCategory: "HUBSPOT_DEFINED", associationTypeId: typeId }],
+        },
+      ],
+    }),
+  });
+
+  console.log("Created lead", lead.id, "for contact", contactId);
+}
+
+// ====================================================================
+// 11. WEBHOOK RECEIVER (Express) — reference only
 // ====================================================================
 /*
   npm install express
@@ -352,7 +401,7 @@ async function listContactProperties() {
 async function main() {
   console.log("=".repeat(60));
   console.log("  AI Phoenix — HubSpot SDK Template (JS)  v1.0.0");
-  console.log("  Last Updated: 27 July 2026");
+  console.log("  Last Updated: 30 July 2026");
   console.log("=".repeat(60));
   console.log();
 
@@ -367,6 +416,8 @@ async function main() {
   // await listContactsDateVersioned();
   // await rateLimitAwareCall();
   // await listContactProperties();
+  // await listLeadPipelineStages();
+  // await createLeadForContact("CONTACT_ID", "STAGE_ID");
 }
 
 main().catch((err) => {

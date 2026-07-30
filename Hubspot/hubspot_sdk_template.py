@@ -13,7 +13,7 @@
 ╠══════════════════════════════════════════════════════════════════╣
 ║                                                                  ║
 ║   Version:      1.0.0                                            ║
-║   Last Updated: 27 July 2026                                     ║
+║   Last Updated: 30 July 2026                                     ║
 ║   Author:       AI Phoenix                                       ║
 ║   License:      Internal Use                                     ║
 ║                                                                  ║
@@ -328,7 +328,66 @@ def list_contact_properties() -> None:
 
 
 # ====================================================================
-# 8. THE OFFICIAL SDK — reference only
+# 8. LEADS — pipeline stages, and creating one against a contact
+# ====================================================================
+# The `leads` object is separate from contacts and deals. The contact is
+# the person; the lead is the work item a rep moves through a pipeline.
+# One contact can have several leads over time.
+#
+# Two rules: stage IDs are per-portal and opaque, so read them rather
+# than hard-coding them; and `leads` is permission-gated more tightly
+# than contacts or deals — a 403 here is usually the key's scopes or the
+# authorising seat, not a wrong path.
+
+def list_lead_pipeline_stages() -> None:
+    with client() as http:
+        response = http.get("/crm/v3/pipelines/leads")
+        response.raise_for_status()
+        pipelines = response.json()["results"]
+
+    for pipeline in pipelines:
+        print(f"\n{pipeline['label']}  ({pipeline['id']})")
+        for stage in sorted(pipeline["stages"], key=lambda s: s["displayOrder"]):
+            print(f"  {stage['id']:<24} {stage['label']}")
+
+
+def create_lead_for_contact(contact_id: str, stage_id: str) -> None:
+    with client() as http:
+        # Association type IDs are not guessable and differ per pair of
+        # object types. Look yours up rather than copying a number out of
+        # a blog post.
+        labels = http.get("/crm/v4/associations/leads/contacts/labels")
+        labels.raise_for_status()
+        type_id = labels.json()["results"][0]["typeId"]
+
+        response = http.post(
+            f"/crm/objects/{API_VERSION}/leads",
+            json={
+                "properties": {
+                    "hs_lead_name": "Website enquiry",
+                    "hs_pipeline_stage": stage_id,   # from list_lead_pipeline_stages()
+                    "hs_lead_label": "WARM",         # HOT | WARM | COLD
+                },
+                "associations": [
+                    {
+                        "to": {"id": contact_id},
+                        "types": [
+                            {
+                                "associationCategory": "HUBSPOT_DEFINED",
+                                "associationTypeId": type_id,
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+        response.raise_for_status()
+
+    print(f"Created lead {response.json()['id']} for contact {contact_id}")
+
+
+# ====================================================================
+# 9. THE OFFICIAL SDK — reference only
 # ====================================================================
 # pip install --pre hubspot-sdk
 #
@@ -379,7 +438,7 @@ def list_contact_properties() -> None:
 if __name__ == "__main__":
     print("=" * 60)
     print("  AI Phoenix — HubSpot SDK Template (Python)  v1.0.0")
-    print("  Last Updated: 27 July 2026")
+    print("  Last Updated: 30 July 2026")
     print("=" * 60)
     print()
 
@@ -393,3 +452,5 @@ if __name__ == "__main__":
     # batch_read_contacts(["CONTACT_ID_1", "CONTACT_ID_2"])
     # rate_limit_aware_call()
     # list_contact_properties()
+    # list_lead_pipeline_stages()
+    # create_lead_for_contact("CONTACT_ID", "STAGE_ID")

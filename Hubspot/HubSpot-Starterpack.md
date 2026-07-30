@@ -1,7 +1,7 @@
 # 🟠 HubSpot Starterpack
 
 > **🏢 AI Phoenix** — Internal Reference Documentation
-> Prepared by the AI Phoenix team · 27 July 2026
+> Prepared by the AI Phoenix team · 30 July 2026
 
 *A developer-focused guide to the HubSpot platform: authentication, the CRM API, client libraries, rate limits, and webhooks. HubSpot is a third-party platform, not an Anthropic product — verify details against the official docs at <https://developers.hubspot.com>.*
 
@@ -14,6 +14,8 @@
 - [🧭 What HubSpot Is, for a Developer](#-what-hubspot-is-for-a-developer)
 - [🗓️ What Changed in 2026](#️-what-changed-in-2026)
 - [🧩 The CRM Data Model](#-the-crm-data-model)
+- [🧲 The Leads Object](#-the-leads-object)
+- [🗂️ What a Real Portal's Schema Looks Like](#️-what-a-real-portals-schema-looks-like)
 - [🔑 Authentication — Pick One](#-authentication--pick-one)
 - [🌐 Calling the API](#-calling-the-api)
 - [🔍 Search, Batch and Associations](#-search-batch-and-associations)
@@ -64,9 +66,9 @@ The old **API key** (`hapikey` query parameter) is sunset for data access. If yo
 
 Four concepts and you can read most of the API.
 
-**Objects** — the types of thing HubSpot stores. Standard ones are `contacts`, `companies`, `deals`, `tickets`, `products`, `line_items`, `quotes`, plus commerce objects (carts, orders, invoices, subscriptions). You can also define **custom objects** on Enterprise.
+**Objects** — the types of thing HubSpot stores. Standard ones are `contacts`, `companies`, `deals`, `tickets`, `products`, `line_items`, `quotes`, plus commerce objects (carts, orders, invoices, subscriptions) and the `leads` object covered below. You can also define **custom objects** on Enterprise.
 
-**Records** — individual instances of an object. Each has a numeric `id` (HubSpot calls it the *record ID* / `hs_object_id`).
+**Records** — individual instances of an object. Each has a numeric `id` (HubSpot calls it the *record ID*). Note that the ID is also exposed as an ordinary property named **`hs_object_id`** — that's the name to use when filtering, sorting or selecting on it. There is no queryable property called `id`.
 
 **Properties** — the fields on a record. `firstname`, `email`, `dealstage`, `amount`. Two things trip people up:
 - Property names are **internal names**, not the labels shown in the UI. `First Name` in the UI is `firstname` in the API.
@@ -75,6 +77,104 @@ Four concepts and you can read most of the API.
 **Associations** — typed links between records (contact → company, deal → line item). They have a *category* (`HUBSPOT_DEFINED` or `USER_DEFINED`) and a numeric *type ID*. Associations are their own API, not a property.
 
 **Engagements** are activity records — calls, emails, meetings, notes, tasks — associated to the records they relate to.
+
+---
+
+## 🧲 The Leads Object
+
+Worth its own section because it's frequently missed, and because it's usually the right answer for "we have an inbound enquiry, where does it go?"
+
+HubSpot has a first-class **`leads`** object, distinct from both contacts and deals. It backs the prospecting workspace, and the model is:
+
+- The **Contact** remains the person record — name, email, phone.
+- The **Lead** is the *work item*: the thing a sales rep picks up, moves through stages, and closes out. It's associated to its contact via **`hs_primary_contact_id`**.
+
+That separation is the point. A contact who enquires three times generates one contact record and three leads, and you can close out the first two without touching the person's data.
+
+### Properties you'll actually use
+
+| Property | What it is |
+|---|---|
+| `hs_lead_name` | Display name of the lead |
+| `hs_pipeline_stage` | Current stage — the ID, not the label |
+| `hs_lead_label` | `HOT` / `WARM` / `COLD` |
+| `hs_lead_source` | Standard source enumeration |
+| `hs_lead_type` | New business / Upsell / Re-attempting |
+| `hubspot_owner_id` | The assigned rep ("Lead Owner") |
+| `hs_primary_contact_id` | The association back to the Contact |
+| `hs_associated_contact_*` | Rollup fields mirroring the contact (email, name…) — read-only conveniences |
+
+### Pipelines and stages
+
+Leads have their **own** pipeline, separate from deal pipelines. A commonly configured stage set is **New → Attempting → Connected → Qualified → Disqualified**, but the stages are **per portal** — customised names and extra stages are normal.
+
+**Read them, don't hard-code them:**
+
+```bash
+GET /crm/v3/pipelines/leads
+```
+
+The response gives the stage IDs, which is what `hs_pipeline_stage` takes. Stage internal IDs are opaque numbers, not slugs, so there's no guessing them from the label.
+
+### Access caveat
+
+Leads are permission-gated more tightly than contacts or deals. A user (or an MCP connection authorised by that user) without the leads permission gets an `AUTHORIZATION_ERROR`, even though the object plainly exists in the portal. A service key with the right scopes reads it fine. If leads look "missing", check permissions before checking your code — see [HubSpot MCP & AI](./HubSpot-MCP-and-AI.md#permissions-decide-what-you-can-see).
+
+---
+
+## 🗂️ What a Real Portal's Schema Looks Like
+
+Documentation shows you a handful of tidy properties. A production portal is not that. A profile of the `contacts` object on one live account:
+
+| | Count |
+|---|---|
+| Total properties | **289** |
+| `hs_`-prefixed HubSpot internals | **201** |
+| Genuinely custom (created by the business) | **13** |
+| The rest | Standard editable fields (`firstname`, `email`, `industry`, `lifecyclestage`…) |
+
+Roughly **seven in ten properties are HubSpot's own machinery** — analytics attribution, email engagement counters, calculated scores, sync bookkeeping. They're read-only noise for most integration work.
+
+**Practical consequences:**
+
+- **Filter to non-`hs_` first** when mapping a schema. It turns 289 rows into about 90 and loses nothing you were going to write to.
+- **Custom properties are a small, meaningful set.** Those 13 tell you more about how the business works than the other 276 combined — they're where the domain lives. Read their descriptions.
+- **Watch for leftovers from other integrations.** Portals accumulate fields from every tool that's ever been connected. Prefixed clusters (`salesforce_*`, `mailchimp_*`, `sync_to_*`) are usually residue from a previous CRM or a retired integration, not live schema.
+
+### Labels are not values
+
+Portals relabel standard fields constantly, and **the UI label is not what the API takes**. Seen on a live portal:
+
+| Internal value (`lifecyclestage`) | Label shown in the UI |
+|---|---|
+| `lead` | "Prospect" |
+| `salesqualifiedlead` | "Sales Generated Lead" |
+
+Someone reading the UI will tell you the stage is "Prospect". Writing `"Prospect"` fails. Always pull the definition and write the internal value.
+
+### Don't guess property types
+
+Type is not inferable from the name, and getting it wrong wastes an afternoon:
+
+- `industry` **looks** like a picklist. On contacts it's a free-text string — any value is accepted, no option setup needed.
+- `hs_lead_status` looks like it might hold a person or a label. It's a fixed workflow enum: `NEW`, `OPEN`, `IN_PROGRESS`, `OPEN_DEAL`, `UNQUALIFIED`, `ATTEMPTED_TO_CONTACT`, `CONNECTED`, `BAD_TIMING`.
+- An enumeration can exist with **placeholder options** someone never finished filling in. Check `options` before assuming a picklist is usable.
+
+```bash
+# The definition, including options — one call, saves the guesswork
+GET /crm/v3/properties/contacts/{propertyName}
+```
+
+### Creating properties is a separate permission
+
+Two independent gates, and having one does not grant the other:
+
+| To create a property… | You need |
+|---|---|
+| In the UI | The **"Edit property settings"** permission on your seat |
+| Via the API | `crm.schemas.{object}.write` scope on the key |
+
+A Super Admin-adjacent seat frequently lacks the first. If schema changes are part of your project, confirm who can actually make them **before** you plan around it.
 
 ---
 
@@ -251,6 +351,23 @@ Up to two limit increases can be purchased per account.
 
 **Search API:** ~4 requests/second, tracked separately.
 
+### What the limits feel like in practice
+
+Two things the table doesn't tell you, both confirmed against a live Enterprise portal:
+
+**The daily allowance is account-wide and shared.** It is not per key. Every service key, private app and integration on the account draws from the same 1,000,000-call bucket. Adding a second integration doesn't add a second allowance.
+
+**The daily cap is almost never what you hit.** That portal was running several established integrations and consuming roughly **1% of its daily allowance** — about 11,000 calls against a million. A new integration doing a handful of calls per event disappears into the rounding.
+
+**The burst window is the real constraint**, and search is the sharp edge of it — ~4 requests/second against 190 per 10 seconds for everything else. What actually breaks things is a spike: a backlog draining after downtime, a fan-out over an array, a retry storm, a migration script with no pacing.
+
+So the engineering effort belongs on burst behaviour, not on daily budgeting:
+
+- Process sequentially where you can — one at a time is usually fast enough and always safe.
+- Use batch endpoints (100 records, one request) instead of loops.
+- Back off on `429` with jitter, and don't alert a human on it — it's expected, not a failure.
+- Be especially careful with search in any loop. It's the limit you'll meet first.
+
 ### Headers and errors
 
 | Header | Meaning |
@@ -390,7 +507,12 @@ Two deadlines already noted above: platform **2025.1 dies 1 August 2026**, and c
 7. **Retrying without jitter.** Synchronised retries re-trigger the limit.
 8. **Reaching for a service key when you need webhooks.** It can't; you need a project app.
 9. **Following a 2024 tutorial.** If it says `hapikey`, close the tab.
-10. **Timestamps.** HubSpot speaks Unix **milliseconds**; most date pickers give seconds.
+10. **Timestamps.** The REST API speaks Unix **milliseconds**; most date pickers give seconds. (The MCP server's SQL tool wants `'YYYY-MM-DD'` strings instead — same platform, different convention.)
+11. **Guessing a property's type from its name.** `industry` is free text, not a picklist. Fetch the definition.
+12. **Writing a UI label instead of the internal value.** "Prospect" in the UI can be `lead` in the API.
+13. **Hard-coding pipeline stage IDs.** They're per portal. Read them from `/crm/v3/pipelines/{objectType}`.
+14. **Confusing owner IDs with user IDs.** They're different numbers; `hubspot_owner_id` wants the owner ID.
+15. **Reading "missing object" for "no permission".** An `AUTHORIZATION_ERROR` on `leads` means the seat, not the platform.
 
 ---
 
@@ -404,8 +526,10 @@ Two deadlines already noted above: platform **2025.1 dies 1 August 2026**, and c
 - [Spring 2026 Spotlight](https://developers.hubspot.com/changelog/spring-2026-spotlight) — platform 2026.03
 - [API usage guidelines and limits](https://developers.hubspot.com/docs/developer-tooling/platform/usage-guidelines)
 - [Updated SDKs for Date-based Versioning](https://developers.hubspot.com/changelog/updated-sdks-for-date-based-versioning) — 10 June 2026
+- [Properties API](https://developers.hubspot.com/docs/api/crm/properties) · [Pipelines API](https://developers.hubspot.com/docs/api/crm/pipelines) · [Leads object](https://developers.hubspot.com/docs/api/crm/leads)
 - [hubspot-api-nodejs on GitHub](https://github.com/HubSpot/hubspot-api-nodejs) · [`hubspot-sdk` on PyPI](https://pypi.org/project/hubspot-sdk/)
+- Portal statistics, permission behaviour and rate-limit consumption figures above were observed directly against a live production portal in July 2026.
 
 ---
 
-*Last updated: 27 July 2026. HubSpot ships breaking changes twice a year — re-check the changelog before relying on anything here for production work.*
+*Last updated: 30 July 2026. HubSpot ships breaking changes twice a year — re-check the changelog before relying on anything here for production work.*
