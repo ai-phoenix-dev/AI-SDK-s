@@ -448,12 +448,12 @@ Sandbox controls are declarative, set at user level (`~/.claude/settings.json`) 
 | `sandbox.filesystem.denyRead` / `allowRead` | Sets the directory boundary — deny the root, then re-allow the project directory. This is what lets you say "it *can't* read SSH keys" rather than "it probably won't". |
 | `sandbox.network.allowedDomains` | Outbound domain allowlist, wildcards supported (`*.client-internal.com`). Enforces egress policy rather than relying on firewall rules alone. |
 | `permissions.deny` | Tool-level deny rules blocking bash patterns (`Bash(curl *)`) or file access (`Read(~/.ssh/**)`). |
-| `permissions.defaultMode` | Permission mode on launch. The course lists `default`, `acceptEdits`, `plan`, `auto` — with `acceptEdits` recommended for teams who want edits auto-approved while still confirming bash commands. |
+| `permissions.defaultMode` | Permission mode on launch. The course lists `default`, `acceptEdits`, `plan`, `auto` — with `acceptEdits` recommended for teams who want edits auto-approved while still confirming bash commands. Docs add `dontAsk` and `bypassPermissions`. |
 
 ⚠️ **Two fact-check flags on this configuration:**
 
 1. **"Managed deny rules cannot be overridden by local config" is not true by default.** Current docs say permission arrays **merge across scopes**, so local settings can widen policy. To actually lock it down, admins must set `allowManagedReadPathsOnly: true` (locks `allowRead` entries) and/or `allowManagedDomainsOnly: true` (locks the network allowlist). If you promise a security team that managed rules are immutable, set those flags — otherwise the promise isn't true.
-2. **`permissions.defaultMode` couldn't be confirmed as a documented settings key.** The *mode names* are real (they're what Shift+Tab cycles through, and `bypassPermissions` is a fifth), but verify the field against the current settings reference before putting it in a client's config pack.
+2. **~~`permissions.defaultMode` couldn't be confirmed~~ — now confirmed.** ✅ Re-verified while filing [Lesson 4.3](./Developer%20Package%20-%20Course%204%20Configuration%20and%20Customisation.md#what-deliberately-isnt-in-the-shared-file): it *is* a documented settings key, appearing in both the settings and permission-mode references, and takes `default`, `acceptEdits`, `plan`, `auto`, `dontAsk` and `bypassPermissions`. Safe to put in a client's config pack. **One documented catch:** `defaultMode: "auto"` is honoured only from *user or managed* settings — it is ignored when set at project or local scope, so a repository can't grant itself auto mode by being cloned.
 
 ### Dev Containers: The Outer Boundary
 
