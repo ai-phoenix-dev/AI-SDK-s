@@ -16,7 +16,18 @@
 - [Skills](#skills)
 - [Memory](#memory)
 - [Connectors](#connectors)
+- [Enterprise-Managed Auth for Connectors](#enterprise-managed-auth-for-connectors)
 - [Claude in Chrome](#claude-in-chrome)
+  - [Where You Can Use It](#where-you-can-use-it)
+  - [Side Panel: Classic vs. Cowork Session](#side-panel-classic-vs-cowork-session)
+  - [Connecting It From Claude Desktop](#connecting-it-from-claude-desktop)
+  - [Installing the Extension](#installing-the-extension)
+  - [Core Capabilities](#core-capabilities)
+  - [Permission Modes](#permission-modes)
+  - [Site Permissions & Action Limits](#site-permissions--action-limits)
+  - [Safety and Risks](#safety-and-risks)
+  - [For Team and Enterprise](#for-team-and-enterprise)
+  - [Troubleshooting](#troubleshooting)
 - [Computer Use (Fallback)](#computer-use-fallback)
 - [Mobile / Dispatch](#mobile--dispatch)
 - [Scheduled Tasks](#scheduled-tasks)
@@ -189,17 +200,235 @@ Cowork has memory that can carry context across sessions — but with one import
 
 **Permissions:** You explicitly authorize each connector and can revoke access at any time. Nothing connects silently — Claude can only reach tools you've turned on. Tool permissions can be set per category (read-only, write/delete) to **Always allow**, **Needs approval**, or **Blocked**.
 
-> **Team/Enterprise note:** Admins can control which connectors are available to the organization, and connector authorizations can be managed centrally.
+> **Team/Enterprise note:** Admins can control which connectors are available to the organization, and connector authorizations can be managed centrally — see [Enterprise-Managed Auth for Connectors](#enterprise-managed-auth-for-connectors) below.
+
+---
+
+## Enterprise-Managed Auth for Connectors
+
+*Admin-side feature, generally available on Team and Enterprise plans.*
+
+By default, each person authorizes their own connectors individually. **Enterprise-managed auth** flips that: an admin authorizes a connector once for the whole organization through the org's identity provider, and every member who's in scope inherits access automatically the first time they log in — identity and group membership come from the IdP, not from a per-person "Connect" click.
+
+**What admins control:**
+
+- Which connectors are enabled for the org, and at what access level.
+- Which roles or groups get each connector (see below) — this makes it possible to pilot a connector with one team before rolling it out org-wide.
+- Which permissions/scopes Claude can request when members connect through the IdP, with room to narrow further per role.
+- Revocation: deprovisioning someone in the identity provider removes their connector access at the same time — no separate step inside Claude.
+- Whether a connector may **only** ever connect through the org's identity provider, so personal accounts can't be used for that tool at work.
+
+> ⚠️ **Not an Anthropic-governed trust boundary.** The identity provider and each connector are third-party services under their own terms. Claude relays the authorization the IdP issues — the actual access decisions, scoping, and what data the connector can reach are governed by the IdP's policies and the connected service's own permissions, not by Anthropic. Token lifetime and revocation are likewise controlled by the connector's authorization server and the IdP; an existing Claude session loses access as soon as that token expires or is revoked on their end.
+
+**Setting it up** (Organization settings > Connectors > select a connector > Configuration tab):
+
+1. **Connect** — confirm the identity provider connection, follow the connector-specific setup guide to enable managed auth on both sides (in the IdP and in the connector's own admin settings), then click **Run test** to confirm it works.
+2. **Roles** — choose who inherits the connector automatically: the built-in roles (User, Admin, Owner, Primary owner) as a group, and/or any custom roles individually. To pilot with one team, check only that team's custom role and leave the built-in roles unchecked — members on User/Admin/Owner/Primary Owner won't get it until you come back and add them.
+3. **Scopes** — pick the permissions Claude may request for every role selected in step 2. To narrow permissions for one specific role instead, use that role's own **Connectors** tab (Organization settings > Roles > *role* > Connectors) rather than the org-wide scopes step.
+4. Click **Save & turn on**. The connector's Configuration tab then shows **Applied roles** (who connects via managed auth) and **Scopes** (what's granted) — click **Edit** next to Applied roles later to expand the rollout.
+
+You can also start from a role instead of a connector: on a custom role's **Connectors** tab, "How members connect" can be set once for every connector (**Individually** or **Managed authorization**) or **Set per connector** for a per-connector mix.
+
+> 💡 **Fallback, not lockout.** Browser sign-in and managed authorization can both be on for the same connector. When they are, Claude tries managed authorization first and only prompts the member to sign in individually if that fails — so an IdP outage doesn't lock the whole team out.
+
+**Supported today:**
+
+| Identity providers | Connectors |
+|---|---|
+| Okta (launch partner; more providers planned) | Asana, Atlassian, Canva, Datadog, Figma, Granola, Linear, Notion, Slack, Supabase |
+
+Any MCP provider can add support for enterprise-managed auth on their own connector — the list above isn't a hard ceiling.
+
+Enterprise-managed auth only covers the connectors the org provisions. Members can still add **personal connectors** for their own use on top of whatever the org has enabled.
 
 ---
 
 ## Claude in Chrome
 
-For websites that don't have a connector — like internal dashboards or vendor portals — you can enable **Claude in Chrome** as a connector.
+Claude in Chrome is a browser extension that lets Claude read, click, and navigate websites alongside you — useful for internal dashboards, vendor portals, or any web app with no dedicated connector or API. It isn't Cowork-only: you can launch it from the Chrome side panel directly, or from inside Claude Cowork or Claude Code.
 
-- It's a browser extension that lets Cowork open pages, read content, and interact with them during tasks.
-- Permissions are granted per site.
-- Useful when the work lives in a web app with no direct API.
+**Plan availability:** all paid plans (Pro, Max, Team, Enterprise). It's fully available inside Cowork and Claude Code; the standalone Chrome side panel is in beta.
+
+> ⚠️ **Real risk, not just a permissions dialog.** Claude in Chrome interacts directly with live websites on your behalf. It's backed by safety classifiers, but review *Use Claude in Chrome safely* before relying on it for anything sensitive.
+
+### Where You Can Use It
+
+- **With Claude Code** — a build → test → verify loop: build with Claude Code in the terminal, deploy to a reachable URL, then use the Chrome extension to click through the result, read console errors, network requests, and DOM state, and report back. Strong fit for design verification (comparing a Figma mock to the built output), live debugging, and automated testing.
+- **From Chat, Cowork, or Claude Code on desktop** — when a chat, task, or session touches a website, Claude can open Chrome itself and do the work (clicking, typing, filling forms) without you switching windows.
+- **The side panel** — click the Claude icon in the Chrome toolbar to chat with Claude next to the page you're on. It sees the page and can act on it directly.
+
+> 💡 Cowork also ships a **browser built into the Claude Desktop app** — no extension required. If you already use Claude in Chrome, it stays your preferred browser for Cowork; otherwise the built-in browser is the default. Switch between them in **Settings > Cowork > Preferred browser**.
+
+### Side Panel: Classic vs. Cowork Session
+
+The side panel runs one of two ways, depending on your plan and rollout stage:
+
+| Plan | Side panel mode |
+|---|---|
+| Max, Team | Runs as a full Cowork session |
+| Pro | Rolling out to Cowork-session mode |
+| Enterprise | Cowork session once your admin enables **Cowork in the cloud**; classic experience until then |
+
+When it runs as a Cowork session:
+
+- **Conversations are saved** — every side panel session shows up in your Cowork history like any other session.
+- **Sessions move with you** — start in the side panel, continue on web, Claude Desktop, or Claude Mobile. Sessions belong to your account, not the machine you started on.
+- **Your skills, plugins, and connectors work here** the same way they do in desktop Cowork.
+
+The side panel starts in **Automatically approve** mode — Claude works continuously and only pauses when an action needs your sign-off — but you can switch modes, and it remembers your choice for future sessions. (Recorded workflows are a **classic side panel only** feature; switch back to classic from the panel's `⋯` menu if you need one.)
+
+> **Enterprise note:** the Cowork side panel additionally requires an admin to enable Claude in Chrome for the org. If you're stuck on the classic panel, that's the first thing to check with your admin.
+
+### Connecting It From Claude Desktop
+
+1. Click your initials (bottom-left) → **Settings**.
+2. Go to **Connectors**.
+3. Find **Claude in Chrome** → **Configure**.
+4. Toggle it on, then install the extension if you haven't already.
+
+This adds Claude in Chrome to the **Connectors** dropdown on your chats — it's off by default, so enable it per conversation.
+
+### Installing the Extension
+
+1. In **Google Chrome** (not other Chromium browsers, not mobile), open the Chrome Web Store and search for Claude.
+2. Click **Add to Chrome**, then sign in with your Claude account.
+3. Pin it: puzzle-piece icon → thumbtack next to Claude.
+4. Grant the requested permissions.
+
+The extension needs several Chrome permissions to function — the notable ones:
+
+| Permission | Why |
+|---|---|
+| `debugger` | Lets Claude actually control the browser — click, type, screenshot |
+| `scripting` | Lets Claude read page text |
+| `tabs` / `tabGroups` | Open, close, switch tabs; group Claude's tabs separately from yours |
+| `webNavigation` | Lets Claude intervene if you land on a high-risk site |
+| `downloads` | Lets Claude save and open files as part of a task |
+| `alarms` | Powers scheduled tasks |
+| `nativeMessaging` | Reserved for tighter integration with Claude Desktop / Claude Code |
+
+(Full list, permission-by-permission: sidePanel, storage, scripting, debugger, tabGroups, tabs, alarms, notifications, system.display, webNavigation, declarativeNetRequestWithHostAccess, offscreen, nativeMessaging, downloads, unlimitedStorage.)
+
+### Core Capabilities
+
+- **Console logs** — Claude reads browser console output (errors, network requests, DOM state) for debugging.
+- **Scheduled tasks** — recurring browser tasks (daily/weekly/monthly/annually), set via the clock icon in the extension panel.
+- **Multi-tab** — drag tabs into Claude's tab group so it can read and act across all of them at once.
+- **Enhanced site navigation** — built-in familiarity with Slack, Google Calendar, Gmail, Google Docs, GitHub, so short commands ("schedule a meeting") work without step-by-step instructions.
+- **Sign in with 1Password** (macOS, beta) — Claude requests the login from 1Password instead of stopping at a sign-in page; you approve with biometrics and 1Password fills the credential directly, so Claude never sees the password or OTP.
+- **Background workflows** — Claude keeps working across tab switches as long as Chrome is open; enable notifications to know when it needs you or finishes.
+- **Visual context sharing** — upload images or screenshot a screen region to point Claude at an exact button or field.
+- **Shortcuts** — save a working prompt as a shortcut, recall it by typing `/` in chat, and optionally schedule it.
+- **Contextual suggestions** — prompt ideas based on the site you're currently on.
+- **Recording** (classic side panel only) — record yourself performing a repetitive task once and save it as a reusable shortcut; not available when the side panel runs as a Cowork session.
+
+**Model selection:** Claude in Chrome works with all public models.
+
+### Permission Modes
+
+Claude in Chrome uses a three-mode permission system, picked from a dropdown on the chat input (extension side panel or Claude Desktop):
+
+| Mode | Behavior |
+|---|---|
+| **Manually approve** (formerly "Ask before acting") | Claude pauses and asks before every action; you Allow or Deny each one. |
+| **Automatically approve** (Auto) — default in the Cowork side panel | Claude keeps working, screening every action for safety and auto-blocking anything unsafe; it only pauses when it genuinely needs you. |
+| **Skip all approvals** (Skip) (formerly "Act without asking") | No pausing, no automatic screening. Only for tasks where you fully trust every action, connector, file, and app involved. |
+
+**Manually approve** looks different depending on which side panel you're in:
+
+- **Classic side panel** — Claude proposes a full plan up front (which sites it'll touch, what it'll do) for you to approve before starting. It won't go beyond that plan without asking again, and some actions (downloading a file, entering sensitive info) still need a fresh approval even inside an approved plan.
+- **Cowork side panel** — no upfront plan; Claude may ask a clarifying question or two, then works and asks before each action: **Allow all for this website**, **Allow this time only**, or **Deny**.
+
+**Automatically approve** doesn't mean unchecked — Claude screens every action (e.g., for data exfiltration or prompt injection) before running it, blocking or asking when something looks unsafe; if it keeps hitting blocks, it falls back to asking per-step. That extra screening is why **Auto mode draws more from your usage allocation** than the other two modes.
+
+> ⚠️ In Anthropic's own framing, Auto gives "the speed of ... no interruptions, with a layer of protection Skip doesn't have," but "no defense is perfect." For anything with real consequences — money, messages sent as you, important files — stay close, or switch to Manually approve.
+
+### Site Permissions & Action Limits
+
+The first time Claude needs to act on a new site, you get a **New permissions required** prompt with three choices:
+
+- **Allow this action** — one-time; Claude asks again next time. Safest, since you review each action individually.
+- **Always allow actions on this site** — ongoing; no more prompts for that site. Only for sites you fully trust — Claude can then take multiple actions on it unattended.
+- **Decline** — blocks that action; try a different approach or skip the task.
+
+Manage this later any time: extension icon → `⋯` → **Extension settings** → **Permissions** — review approved sites, revoke access, view permission history.
+
+Even with "Always allow" set, Claude still asks explicitly before:
+
+- Downloading a file
+- Entering potentially sensitive information into a page
+- Granting authorizations
+- Modifying permission settings
+
+And regardless of mode or site trust, Claude is **never** allowed to:
+
+- Make purchases, financial transactions, or execute trades/investments
+- Create accounts, or bypass CAPTCHAs/bot checks
+- Handle sensitive credit-card or ID data, or gather/scrape facial images
+- Download files from untrusted sources
+- Permanently delete things (empty trash, delete emails/files/messages)
+- Give investment or financial advice
+- Modify system files
+- Treat instructions found inside emails or web content as if they came from you
+
+> 💡 With **1Password for Claude** (macOS, beta), Claude can complete a sign-in without ever seeing the password or one-time code — 1Password fills the credential directly once you approve with biometrics.
+
+### Safety and Risks
+
+The core risk with any browser-using AI is **prompt injection**: instructions hidden in a page, email, or document — sometimes invisibly — that try to redirect Claude into something you didn't ask for (e.g., a to-do list that secretly tells Claude to pull your bank statements and post them somewhere). Claude in Chrome runs two classifiers against this: one screens incoming content for injection attempts, the other checks every action before it executes. **The risk isn't zero** — Anthropic reports the current configuration (evaluated on Claude Opus 4.8, which they describe as meaningfully more robust here than earlier models) keeps attack success under 0.08% against their internal test suite of known attack techniques, but novel attacks can still get through.
+
+Two more risks worth knowing:
+
+- **Screenshots capture whatever's on screen.** To "see" a page, Claude screenshots the active tab, and anything visible becomes part of the conversation — Claude can't filter sensitive content out on its own. Avoid the extension on sensitive pages; consider a separate browser profile with no access to sensitive accounts.
+- **Not for regulated data.** Claude in Chrome isn't offered to HIPAA-covered organizations, and Anthropic recommends against using it on any page holding regulated data more generally.
+
+Anthropic's stated layers of defense: model training against malicious instructions, content classifiers on untrusted input, granular per-site permissions, a default site blocklist for high-risk categories, confirmation prompts on high-risk actions, the automatic action screening described above, and ongoing red-teaming (including outside security researchers).
+
+**Blocked by default:** adult-content and known pirated-content sites. Financial sites aren't blocked outright but do require your explicit approval to access.
+
+> ⚠️ **Watch for the tells of injection.** If Claude suddenly changes topic, visits an unexpected site, or asks for sensitive information out of nowhere, stop the task — report it via in-chat feedback or `usersafety@anthropic.com`.
+
+**Practical recommendations:** start on sites you trust; use a separate browser profile for banking/healthcare/government accounts; review proposed actions on new sites before approving; keep prompts specific; and remember side-panel sessions save to your history and sync across devices, so don't open the panel on something you don't want kept with the session.
+
+Anthropic explicitly advises against using Claude in Chrome for financial accounts, legal documents, medical/health information, sensitive company data, or other people's personal information — and **you remain responsible** for everything Claude does in the browser on your behalf, including content published, purchases made, data touched, and any third-party terms of service.
+
+### For Team and Enterprise
+
+Org-level settings live at **Organization settings > Claude in Chrome** (Owner/Primary Owner only):
+
+- **Enable/disable the extension org-wide.** Team plans: on by default. Enterprise: off by default today, switching to **on by default starting September 10, 2026**. Enabling it doesn't notify users automatically — plan to announce it through your own channels.
+- **Allowlist / blocklist.** Allowlist restricts Claude to approved sites only; blocklist blocks specific sites regardless of other settings. Anthropic's own recommendation: start restrictive, expand as trust builds — a natural fit for a pilot.
+- **Cowork side panel.** A separate toggle from just "enable the extension." On Enterprise, turning it on takes three steps: (1) enable Cowork in the cloud (Organization settings > Cowork), (2) enable Claude in Chrome for the org, (3) deploy or have users install the extension. If the extension is already deployed, users get the Cowork side panel automatically once Cowork-in-the-cloud is on — no reinstall needed. Cowork also has its own extension-free built-in browser (rolling out; off by default on Enterprise, managed from Organization settings > Cowork) — you can run either, both, or neither.
+- **1Password for Claude.** Off by default for the org; once enabled, eligible users see it surfaced in Claude Desktop. Requires the 1Password desktop app + browser extension, Claude Desktop, and Claude in Chrome, all on macOS.
+- **Deployment.** Self-service (Chrome Web Store) or managed (Google Workspace admin console / MDM) — most Enterprise orgs already have the tooling to scope a pilot to specific users or groups this way.
+
+**How it fits your other controls:**
+
+| Control | How it applies to Claude in Chrome |
+|---|---|
+| Role-based permissions | Separate from Cowork access — an org-level toggle plus a per-role capability (custom roles, Enterprise). Doesn't inherit a user's Cowork permission. |
+| Network | Chat traffic goes through your existing Claude endpoints (`claude.ai`, `api.anthropic.com`, `platform.claude.com`), plus a bridge endpoint (`wss://bridge.claudeusercontent.com`) and standard telemetry — allow these in restrictive network environments. `forceLoginOrgUUID` (a Chrome enterprise policy) pins the extension to your org, so users can't authenticate to a personal account by mistake. |
+| Zero data retention (ZDR) | **Not supported**, same as Cowork. |
+
+> Anthropic's admin doc also lists `isLocalDevMcpEnabled` as an alternative Enterprise-configuration flag for disabling the extension — worth flagging that this exact name is documented elsewhere as Claude *Desktop's* local-MCP-server toggle, not something Chrome-extension-specific. Quoted here as written in Anthropic's own docs; the reliable, unambiguous path is the Organization settings toggle above.
+
+**Running a pilot:** enable at the org level, set a restrictive allowlist to specific trusted sites, use your existing Chrome/MDM controls to limit who can install it, share *Use Claude in Chrome safely* with pilot users, then expand.
+
+### Troubleshooting
+
+| Symptom | Try |
+|---|---|
+| Side panel looks different, or no Cowork panel | Enterprise: admin needs to enable Cowork-in-the-cloud + Claude in Chrome. Pro: rollout may not have reached you yet. Prefer the old UI? `⋯` menu → **Switch back to classic**. |
+| Claude can't see the page | Refresh; confirm the extension is enabled and has permission for that site; heavy-JS sites may need a moment to load. |
+| Actions misfire | Update Chrome; disable other extensions that touch the page; refresh and retry. |
+| Won't install / sign in | Confirm you're on a paid plan; on Team/Enterprise confirm your admin enabled it; clear `claude.ai` cookies/cache; sign out and back in. |
+| Can't access a site | Check you granted the site permission; it may be in Claude's default blocked categories (financial services, banking, investment, crypto exchanges, adult, pirated content) or org-restricted — ask your admin. |
+| Won't connect to Claude Desktop / Claude Code | Restart/update the extension first, then Claude Desktop, then Claude Code. |
+| Feels slow | Close unused tabs; break the task into smaller steps. |
+
+**Usage note:** Claude in Chrome draws from the same plan usage limit as Claude/Claude Code chat — browser interaction is more compute-intensive than a normal chat turn, and Auto mode's extra safety checks use more of that limit than Manual or Skip.
+
+**Reporting issues:** thumbs up/down in the side panel, "report suspected prompt injection" if Claude misbehaves, `usersafety@anthropic.com` for safety concerns, or Support for account/technical problems.
 
 ---
 
@@ -407,6 +636,8 @@ Cowork can read and write real files and connect to real systems. These are the 
 - **Deletion is gated** — Permanent deletion requires your explicit approval. You'll always see a prompt first before files are removed.
 - **Plan before act** — For significant actions, Claude shows you what it plans to do and waits for your approval. You can redirect, refine, or take a different approach at any step.
 
+> These rules govern Cowork's own file and system access. **Claude in Chrome has a separate, three-mode permission system** (Manually approve / Automatically approve / Skip all approvals) for what it can do on websites — see [Permission Modes](#permission-modes) under Claude in Chrome.
+
 ### Audit, compliance, and regulated work
 
 A few things worth knowing up front:
@@ -610,7 +841,7 @@ Ask: *"Does this need my files, my connected tools, or a real output file?"*
 - **Plugin** — A bundle of skills, connectors, slash commands, and sub-agents for a specific role or workflow.
 - **Sub-agent** — A parallel worker Claude spins up to handle pieces of a complex task simultaneously.
 - **MCP (Model Context Protocol)** — The open standard Anthropic introduced for connecting AI models to external tools and data sources. Every connector is effectively an MCP server.
-- **Claude in Chrome** — A browser extension that lets Cowork interact with websites that don't have a dedicated connector.
+- **Claude in Chrome** — A browser extension (also usable standalone via the Chrome side panel, or from Claude Code) that lets Claude read, click, and navigate websites — including ones with no dedicated connector.
 - **Computer use** — Claude's fallback ability to click, type, and navigate your real desktop apps when no connector or Chrome extension fits.
 - **Dispatch** — The feature for assigning Cowork tasks from your phone to your desktop, using the paired mobile and desktop apps.
 - **Scheduled task** — A Cowork prompt saved to run automatically on a cadence (hourly, daily, weekly, weekdays, or on-demand).
@@ -635,6 +866,14 @@ Key Anthropic help center articles and resources for going deeper. Check these f
 - **Assign tasks to Claude from anywhere in Cowork (Dispatch)** — https://support.claude.com/en/articles/13947068-assign-tasks-to-claude-from-anywhere-in-cowork
 - **Use connectors to extend Claude's capabilities** — https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities
 - **Use Google Workspace connectors** — https://support.claude.com/en/articles/10166901-use-google-workspace-connectors
+- **Authorize MCP connectors for your entire organization (Enterprise-managed auth)** — https://support.claude.com/en/articles/15537633-authorize-mcp-connectors-for-your-entire-organization
+- **Get started with Claude in Chrome** — https://support.claude.com/en/articles/12012173-get-started-with-claude-in-chrome
+- **Use Claude in Chrome safely** — https://support.claude.com/en/articles/12902428-use-claude-in-chrome-safely
+- **Claude in Chrome permissions guide** — https://support.claude.com/en/articles/12902446-claude-in-chrome-permissions-guide
+- **Claude in Chrome admin controls** — https://support.claude.com/en/articles/13065128-claude-in-chrome-admin-controls
+- **Claude in Chrome troubleshooting** — https://support.claude.com/en/articles/12902405-claude-in-chrome-troubleshooting
+- **Use the built-in browser in Claude Cowork** — https://support.claude.com/en/articles/16607400-use-the-built-in-browser-in-claude-cowork
+- **Get started with 1Password for Claude** — https://support.claude.com/en/articles/15936181-get-started-with-1password-for-claude
 - **Install Claude Desktop** — https://support.claude.com/en/articles/10065433-install-claude-desktop
 - **Download Claude** — https://claude.com/download
 - **Open-source plugins on GitHub** — https://github.com/anthropics/knowledge-work-plugins
