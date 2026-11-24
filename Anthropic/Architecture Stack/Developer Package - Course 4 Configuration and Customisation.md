@@ -104,6 +104,8 @@ Each scope has a fixed location and a defined audience. Those two facts are all 
 
 Note also that the file is named `managed-settings.json`; the course gives the directory only. This is the same table as [Lesson 3.3](./Developer%20Package%20-%20Course%203%20Deployment%20Architecture.md#managed-settings-the-org-level-policy-layer), where managed settings arrive as a network-policy delivery mechanism — here they arrive as the top of the configuration hierarchy. Same file, two jobs.
 
+⚠️ **On Windows, `C:\ProgramData\ClaudeCode\` is the *old* path and no longer works.** The docs are explicit: *"the legacy Windows path `C:\ProgramData\ClaudeCode\managed-settings.json` is no longer supported as of v2.1.75"*, and administrators who deployed there must migrate the file to `C:\Program Files\ClaudeCode\`. This is worth carrying into a client conversation, because a great deal of third-party writing — and most people's memory — still gives `ProgramData`. On a Windows client that upgraded past v2.1.75, an org policy that appears to have silently stopped applying is very likely a file sitting at the dead path. `%ProgramData%` is also the more *natural-looking* location of the two (it is where machine-wide application data conventionally lives), which is exactly why the wrong answer is sticky.
+
 💡 **Managed entries fail gracefully.** From v2.1.169, an invalid entry in managed settings is stripped individually rather than voiding the file — the rest of the policy still applies. Worth telling an IT lead who is nervous about pushing a config they can't test on every machine first.
 
 ### Reading the Paths: What the Tilde Means

@@ -1,0 +1,46 @@
+[project]
+name = "my_ai_project"
+version = "0.1.0"
+description = "AI project using OpenAI, LangChain, FastAPI, Firebase, and speech tools."
+authors = [{ name = "Warrick Sabatta", email = "warrick@dixonai.com" }]
+requires-python = ">=3.12"
+
+dependencies = [
+    # Core AI & APIs
+    "openai",
+    "anthropic",
+    "langchain",
+
+    # Speech & audio tools
+    "elevenlabs",
+    "gTTS",                # Google Text-to-Speech
+    "fishaudio",           # For audio models (if not available, replace with 'pydub')
+
+    # Web frameworks
+    "flask",
+    "fastapi",
+    "werkzeug",
+    "uvicorn",             # FastAPI server runner
+
+    # Data and visualization
+    "pandas",
+    "numpy",
+    "plotly",
+    "seaborn",
+
+    # Firebase & backend
+    "firebase-admin",
+
+    # Utility / system helpers
+    "python-dotenv",       # for .env file loading
+    "crewai",              # multi-agent orchestration
+    "pathlib",             # (built-in, no install needed)
+    "os",                  # (built-in)
+    "datetime",            # (built-in)
+    "tempfile",            # (built-in)
+    "utils"                # (only if you have a custom module named utils)
+]
+
+[tool.uv]
+# This tells uv how to manage and sync dependencies
+index-url = "https://pypi.org/simple"

@@ -1,0 +1,20 @@
+version: Python 3.12.6
+url: https://www.python.org/downloads/release/python-3126/
+
+
+Recommended Setup for You (Simple + Safe)
+
+✅ Tick the checkbox at the bottom:
+
+[x] Add python.exe to PATH
+
+
+This lets you use python and pip (and later uv) directly from PowerShell or CMD without extra configuration.
+
+🧠 Leave “Use admin privileges” unchecked unless you specifically want to install Python system-wide for all users.
+Installing just for you (the default) is usually best — it avoids permission issues.
+
+🔹 Click “Install Now”
+This will install Python to:
+
+C:\Users\warri\AppData\Local\Programs\Python\Python312

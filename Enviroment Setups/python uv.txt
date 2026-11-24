@@ -1,0 +1,16 @@
+==powershell command===
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+
+Add the install location to your Windows PATH permanently, so uv works everywhere.
+
+Press Start → type Environment Variables → click Edit the system environment variables.
+
+In the System Properties window → click Environment Variables...
+
+Under User variables for warri, select Path → click Edit
+
+Click New → paste:
+C:\Users\warri\.local\bin
+
+==Intsall papacked:==
+uv pip install -r requirements.txt

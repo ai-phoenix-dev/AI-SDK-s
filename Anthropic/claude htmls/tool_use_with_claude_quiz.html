@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tool Use with Claude – Quiz</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700;800&family=Georgia&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    min-height: 100vh;
+    background: #0a0a0f;
+    color: #e8e6e1;
+    font-family: 'JetBrains Mono', 'Fira Code', monospace;
+    display: flex;
+    flex-direction: column;
+    padding: 32px 24px;
+  }
+
+  .container {
+    max-width: 680px;
+    width: 100%;
+    margin: 0 auto;
+  }
+
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 12px;
+  }
+
+  .label {
+    font-size: 11px;
+    letter-spacing: 4px;
+    text-transform: uppercase;
+    color: #10b981;
+  }
+
+  .score-display {
+    font-size: 13px;
+    color: #6b7280;
+  }
+
+  .progress-bar {
+    height: 3px;
+    background: #1e1e2a;
+    position: relative;
+    margin-bottom: 40px;
+  }
+
+  .progress-fill {
+    position: absolute;
+    left: 0; top: 0;
+    height: 100%;
+    background: #10b981;
+    transition: width 0.4s ease;
+  }
+
+  .q-number {
+    font-size: 13px;
+    color: #6b7280;
+    margin-bottom: 16px;
+  }
+
+  .question {
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.6;
+    margin-bottom: 32px;
+    font-family: Georgia, serif;
+    color: #f1f0ec;
+  }
+
+  .options {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .option-btn {
+    background: #111118;
+    border: 1.5px solid #1e1e2a;
+    color: #d1d5db;
+    padding: 14px 18px;
+    font-size: 14px;
+    font-family: 'JetBrains Mono', monospace;
+    text-align: left;
+    cursor: pointer;
+    transition: all 0.15s;
+    line-height: 1.5;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .option-btn:hover:not(.answered) {
+    border-color: #10b981;
+    background: #15151f;
+  }
+
+  .option-btn .letter {
+    color: #6b7280;
+    font-size: 12px;
+    line-height: 21px;
+    flex-shrink: 0;
+    width: 20px;
+  }
+
+  .option-btn.correct {
+    background: #052e16;
+    border-color: #22c55e;
+    color: #bbf7d0;
+    cursor: default;
+  }
+
+  .option-btn.wrong {
+    background: #2a0a0a;
+    border-color: #ef4444;
+    color: #fca5a5;
+    cursor: default;
+  }
+
+  .option-btn.answered {
+    cursor: default;
+  }
+
+  .next-area {
+    margin-top: 24px;
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .btn {
+    background: #10b981;
+    color: #0a0a0f;
+    border: none;
+    padding: 12px 28px;
+    font-size: 13px;
+    font-weight: 700;
+    font-family: 'JetBrains Mono', monospace;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: background 0.2s;
+  }
+
+  .btn:hover { background: #34d399; }
+
+  .btn.restart { padding: 14px 32px; font-size: 14px; }
+
+  .results-center {
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 80vh;
+  }
+
+  .results-score {
+    font-size: 72px;
+    font-weight: 800;
+    line-height: 1;
+    margin-bottom: 8px;
+  }
+
+  .results-sub {
+    font-size: 18px;
+    color: #9ca3af;
+    margin-bottom: 40px;
+  }
+
+  .results-list {
+    text-align: left;
+    width: 100%;
+    max-width: 600px;
+    margin-bottom: 32px;
+  }
+
+  .results-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px 0;
+    border-bottom: 1px solid #1e1e2a;
+  }
+
+  .results-icon { font-size: 18px; line-height: 24px; flex-shrink: 0; }
+  .results-text { font-size: 13px; line-height: 24px; }
+  .results-text.wrong-text { color: #ef4444; }
+  .results-text.right-text { color: #9ca3af; }
+
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+
+<div class="container" id="quiz-screen">
+  <div class="header">
+    <span class="label">Tool Use with Claude</span>
+    <span class="score-display" id="score-display">0/0 correct</span>
+  </div>
+  <div class="progress-bar">
+    <div class="progress-fill" id="progress-fill" style="width: 0%"></div>
+  </div>
+  <div class="q-number" id="q-number"></div>
+  <h2 class="question" id="question-text"></h2>
+  <div class="options" id="options"></div>
+  <div class="next-area hidden" id="next-area">
+    <button class="btn" id="next-btn" onclick="nextQuestion()">Next →</button>
+  </div>
+</div>
+
+<div class="container results-center hidden" id="results-screen">
+  <div class="label" style="margin-bottom:16px">Quiz Complete</div>
+  <div class="results-score" id="results-pct"></div>
+  <div class="results-sub" id="results-sub"></div>
+  <div class="results-list" id="results-list"></div>
+  <button class="btn restart" onclick="restart()">Restart Quiz</button>
+</div>
+
+<script>
+const questions = [
+  {
+    id: 1,
+    question: "How can you tell if Claude wants to make another tool call in a conversation?",
+    options: [
+      "Check if the response contains the word \"tool\"",
+      "Check if the response is longer than usual",
+      "Look at the stop_reason field for \"tool_use\"",
+      "Count the number of message blocks"
+    ],
+    correct: 2
+  },
+  {
+    id: 2,
+    question: "When Claude uses a tool, what type of message structure does it return?",
+    options: [
+      "Multi-block messages with text and tool use blocks",
+      "Simple text-only responses",
+      "JSON data without any text",
+      "Error messages only"
+    ],
+    correct: 0
+  },
+  {
+    id: 3,
+    question: "What is the main purpose of a JSON schema when working with Claude tools?",
+    options: [
+      "To format the final response for users",
+      "To tell Claude what arguments your function expects and how to use it",
+      "To store the results of tool function calls",
+      "To encrypt data between Claude and your server"
+    ],
+    correct: 1
+  },
+  {
+    id: 4,
+    question: "What problem does the batch tool solve?",
+    options: [
+      "It makes tools run faster",
+      "It translates tool results into different languages",
+      "It reduces the number of back-and-forth communications when multiple tools are needed",
+      "It automatically fixes errors in tool responses"
+    ],
+    correct: 2
+  },
+  {
+    id: 5,
+    question: "What is the correct sequence of steps in the tool use workflow?",
+    options: [
+      "Initial Request → Tool Request → Data Retrieval → Final Response",
+      "Tool Request → Initial Request → Final Response → Data Retrieval",
+      "Final Response → Initial Request → Tool Request → Data Retrieval",
+      "Data Retrieval → Tool Request → Initial Request → Final Response"
+    ],
+    correct: 0
+  },
+  {
+    id: 6,
+    question: "Claude can only access information from its training data by default. What allows Claude to get current, real-time information?",
+    options: [
+      "Making educated guesses based on patterns",
+      "Searching through its training data more carefully",
+      "Asking the user to provide more details",
+      "Using tools to access external information"
+    ],
+    correct: 3
+  },
+  {
+    id: 7,
+    question: "What makes Claude's built-in text editor and web search tools different from custom tools?",
+    options: [
+      "Claude provides the schema, but you may still need to implement some functionality",
+      "They require special API keys",
+      "They only work with specific file types",
+      "They cost more to use"
+    ],
+    correct: 0
+  }
+];
+
+let currentQ = 0;
+let score = 0;
+let answered = false;
+let answers = [];
+
+function render() {
+  const q = questions[currentQ];
+  document.getElementById("q-number").textContent = `Question ${currentQ + 1} of ${questions.length}`;
+  document.getElementById("question-text").textContent = q.question;
+  document.getElementById("score-display").textContent = `${score}/${currentQ + (answered ? 1 : 0)} correct`;
+  document.getElementById("progress-fill").style.width = `${((currentQ + (answered ? 1 : 0)) / questions.length) * 100}%`;
+
+  const optionsEl = document.getElementById("options");
+  optionsEl.innerHTML = "";
+  const letters = ["A", "B", "C", "D"];
+
+  q.options.forEach((opt, idx) => {
+    const btn = document.createElement("button");
+    btn.className = "option-btn" + (answered ? " answered" : "");
+    if (answered && idx === q.correct) btn.className += " correct";
+    if (answered && idx === answers[answers.length - 1].selected && idx !== q.correct) btn.className += " wrong";
+
+    btn.innerHTML = `<span class="letter">${letters[idx]}.</span><span>${opt}</span>`;
+    if (!answered) btn.onclick = () => selectAnswer(idx);
+    optionsEl.appendChild(btn);
+  });
+
+  document.getElementById("next-area").classList.toggle("hidden", !answered);
+  document.getElementById("next-btn").textContent = currentQ < questions.length - 1 ? "Next →" : "See Results";
+}
+
+function selectAnswer(idx) {
+  if (answered) return;
+  answered = true;
+  const isCorrect = idx === questions[currentQ].correct;
+  if (isCorrect) score++;
+  answers.push({ qId: questions[currentQ].id, selected: idx, correct: questions[currentQ].correct, isCorrect });
+  render();
+}
+
+function nextQuestion() {
+  if (currentQ < questions.length - 1) {
+    currentQ++;
+    answered = false;
+    render();
+  } else {
+    showResults();
+  }
+}
+
+function showResults() {
+  document.getElementById("quiz-screen").classList.add("hidden");
+  const rs = document.getElementById("results-screen");
+  rs.classList.remove("hidden");
+
+  const pct = Math.round((score / questions.length) * 100);
+  const pctEl = document.getElementById("results-pct");
+  pctEl.textContent = `${pct}%`;
+  pctEl.style.color = pct >= 80 ? "#22c55e" : pct >= 50 ? "#10b981" : "#ef4444";
+  document.getElementById("results-sub").textContent = `${score} out of ${questions.length} correct`;
+
+  const list = document.getElementById("results-list");
+  list.innerHTML = "";
+  answers.forEach((a, i) => {
+    const row = document.createElement("div");
+    row.className = "results-row";
+    const truncated = questions[i].options[a.selected].length > 50
+      ? questions[i].options[a.selected].substring(0, 50) + "..."
+      : questions[i].options[a.selected];
+    row.innerHTML = `
+      <span class="results-icon">${a.isCorrect ? "✓" : "✗"}</span>
+      <span class="results-text ${a.isCorrect ? "right-text" : "wrong-text"}">Q${a.qId}: ${a.isCorrect ? "Correct" : `You picked "${truncated}"`}</span>
+    `;
+    list.appendChild(row);
+  });
+}
+
+function restart() {
+  currentQ = 0;
+  score = 0;
+  answered = false;
+  answers = [];
+  document.getElementById("results-screen").classList.add("hidden");
+  document.getElementById("quiz-screen").classList.remove("hidden");
+  render();
+}
+
+render();
+</script>
+</body>
+</html>

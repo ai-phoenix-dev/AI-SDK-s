@@ -27,6 +27,7 @@ Most provider folders currently contain **only a placeholder `Overview.md` (empt
 - **`anthropic_sdk_template.py`** — a runnable Python reference of the most common Anthropic SDK calls (basic message, system prompt, streaming, async, vision, tool use, extended thinking, structured output, error handling, parallel calls). Examples are toggled by uncommenting one call in `__main__`.
 - **`anthropic_dsk_template.mjs`** — the JavaScript/TypeScript equivalent (note the `dsk` typo in the filename is intentional/existing). Same example set plus Express endpoint snippets.
 - **`Agents/`** — Claude Code **subagent definitions** (see below).
+- **`MCP Examples/`** — runnable MCP course demo projects (one `uv` project per folder, each with its own `pyproject.toml` and `uv.lock`), referenced from `Claude MCP Starterpack.md`. These are the one exception to "no package manifests"; run with `uv sync` then `uv run client.py` inside the folder.
 
 ## Running the SDK templates
 

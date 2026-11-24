@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Agents and Workflows – Quiz</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700;800&family=Georgia&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    min-height: 100vh;
+    background: #0a0a0f;
+    color: #e8e6e1;
+    font-family: 'JetBrains Mono', 'Fira Code', monospace;
+    display: flex;
+    flex-direction: column;
+    padding: 32px 24px;
+  }
+
+  .container {
+    max-width: 680px;
+    width: 100%;
+    margin: 0 auto;
+  }
+
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 12px;
+  }
+
+  .label {
+    font-size: 11px;
+    letter-spacing: 4px;
+    text-transform: uppercase;
+    color: #14b8a6;
+  }
+
+  .score-display {
+    font-size: 13px;
+    color: #6b7280;
+  }
+
+  .progress-bar {
+    height: 3px;
+    background: #1e1e2a;
+    position: relative;
+    margin-bottom: 40px;
+  }
+
+  .progress-fill {
+    position: absolute;
+    left: 0; top: 0;
+    height: 100%;
+    background: #14b8a6;
+    transition: width 0.4s ease;
+  }
+
+  .q-number {
+    font-size: 13px;
+    color: #6b7280;
+    margin-bottom: 16px;
+  }
+
+  .question {
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.6;
+    margin-bottom: 32px;
+    font-family: Georgia, serif;
+    color: #f1f0ec;
+  }
+
+  .options {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .option-btn {
+    background: #111118;
+    border: 1.5px solid #1e1e2a;
+    color: #d1d5db;
+    padding: 14px 18px;
+    font-size: 14px;
+    font-family: 'JetBrains Mono', monospace;
+    text-align: left;
+    cursor: pointer;
+    transition: all 0.15s;
+    line-height: 1.5;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .option-btn:hover:not(.answered) {
+    border-color: #14b8a6;
+    background: #15151f;
+  }
+
+  .option-btn .letter {
+    color: #6b7280;
+    font-size: 12px;
+    line-height: 21px;
+    flex-shrink: 0;
+    width: 20px;
+  }
+
+  .option-btn.correct {
+    background: #052e16;
+    border-color: #22c55e;
+    color: #bbf7d0;
+    cursor: default;
+  }
+
+  .option-btn.wrong {
+    background: #2a0a0a;
+    border-color: #ef4444;
+    color: #fca5a5;
+    cursor: default;
+  }
+
+  .option-btn.answered {
+    cursor: default;
+  }
+
+  .next-area {
+    margin-top: 24px;
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .btn {
+    background: #14b8a6;
+    color: #0a0a0f;
+    border: none;
+    padding: 12px 28px;
+    font-size: 13px;
+    font-weight: 700;
+    font-family: 'JetBrains Mono', monospace;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: background 0.2s;
+  }
+
+  .btn:hover { background: #2dd4bf; }
+
+  .btn.restart { padding: 14px 32px; font-size: 14px; }
+
+  .results-center {
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 80vh;
+  }
+
+  .results-score {
+    font-size: 72px;
+    font-weight: 800;
+    line-height: 1;
+    margin-bottom: 8px;
+  }
+
+  .results-sub {
+    font-size: 18px;
+    color: #9ca3af;
+    margin-bottom: 40px;
+  }
+
+  .results-list {
+    text-align: left;
+    width: 100%;
+    max-width: 600px;
+    margin-bottom: 32px;
+  }
+
+  .results-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px 0;
+    border-bottom: 1px solid #1e1e2a;
+  }
+
+  .results-icon { font-size: 18px; line-height: 24px; flex-shrink: 0; }
+  .results-text { font-size: 13px; line-height: 24px; }
+  .results-text.wrong-text { color: #ef4444; }
+  .results-text.right-text { color: #9ca3af; }
+
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+
+<div class="container" id="quiz-screen">
+  <div class="header">
+    <span class="label">Agents and Workflows</span>
+    <span class="score-display" id="score-display">0/0 correct</span>
+  </div>
+  <div class="progress-bar">
+    <div class="progress-fill" id="progress-fill" style="width: 0%"></div>
+  </div>
+  <div class="q-number" id="q-number"></div>
+  <h2 class="question" id="question-text"></h2>
+  <div class="options" id="options"></div>
+  <div class="next-area hidden" id="next-area">
+    <button class="btn" id="next-btn" onclick="nextQuestion()">Next →</button>
+  </div>
+</div>
+
+<div class="container results-center hidden" id="results-screen">
+  <div class="label" style="margin-bottom:16px">Quiz Complete</div>
+  <div class="results-score" id="results-pct"></div>
+  <div class="results-sub" id="results-sub"></div>
+  <div class="results-list" id="results-list"></div>
+  <button class="btn restart" onclick="restart()">Restart Quiz</button>
+</div>
+
+<script>
+const questions = [
+  {
+    id: 1,
+    question: "You're building an agent with tools. Which approach will give Claude the most flexibility to handle unexpected requests?",
+    options: [
+      "Give Claude only one powerful tool",
+      "Provide very specific tools like \"write_python_function\" and \"debug_code\"",
+      "Provide abstract tools like \"read_file\", \"write_file\", and \"run_command\"",
+      "Provide tools that only work for planned scenarios"
+    ],
+    correct: 2
+  },
+  {
+    id: 2,
+    question: "You want Claude to write a report, then check if it's good enough, and improve it if needed. What pattern are you using?",
+    options: [
+      "Chaining workflow",
+      "Evaluator-Optimizer pattern",
+      "Parallelization workflow",
+      "Routing workflow"
+    ],
+    correct: 1
+  },
+  {
+    id: 3,
+    question: "Your app generates different types of social media content. Programming topics need educational scripts, while sports topics need entertainment-focused content. What pattern should you use?",
+    options: [
+      "Route requests to specialized processing pipelines",
+      "Use the same prompt for everything",
+      "Ask users to write their own content",
+      "Always use the entertainment approach"
+    ],
+    correct: 0
+  },
+  {
+    id: 4,
+    question: "Claude keeps ignoring some of your rules when you give it a long prompt with many requirements. What workflow approach would help?",
+    options: [
+      "Make the prompt even longer with more rules",
+      "Run everything in parallel",
+      "Use a routing workflow to categorize first",
+      "Chain the task into focused sequential steps"
+    ],
+    correct: 3
+  },
+  {
+    id: 5,
+    question: "You need Claude to recommend the best material for a part by considering metal, plastic, ceramic, and wood options. Each material has different criteria. What's the best approach?",
+    options: [
+      "Chain the evaluations one after another",
+      "Ask Claude to pick randomly",
+      "Send separate requests for each material type in parallel",
+      "Put all criteria in one big prompt"
+    ],
+    correct: 2
+  },
+  {
+    id: 6,
+    question: "You need to choose between a workflow and an agent for your app. Reliability and predictable results are most important to you. Which should you pick?",
+    options: [
+      "Always use an agent for maximum flexibility",
+      "Use a workflow since it's more reliable and testable",
+      "Combine both approaches equally",
+      "Use whichever is easier to code"
+    ],
+    correct: 1
+  },
+  {
+    id: 7,
+    question: "You're building an app where users upload photos of damaged car parts and always get repair cost estimates. You know exactly what steps are needed each time. What should you use?",
+    options: [
+      "Multiple agents working together",
+      "A single complex prompt",
+      "An agent with many specialized tools",
+      "A workflow with predetermined steps"
+    ],
+    correct: 3
+  }
+];
+
+let currentQ = 0;
+let score = 0;
+let answered = false;
+let answers = [];
+
+function render() {
+  const q = questions[currentQ];
+  document.getElementById("q-number").textContent = `Question ${currentQ + 1} of ${questions.length}`;
+  document.getElementById("question-text").textContent = q.question;
+  document.getElementById("score-display").textContent = `${score}/${currentQ + (answered ? 1 : 0)} correct`;
+  document.getElementById("progress-fill").style.width = `${((currentQ + (answered ? 1 : 0)) / questions.length) * 100}%`;
+
+  const optionsEl = document.getElementById("options");
+  optionsEl.innerHTML = "";
+  const letters = ["A", "B", "C", "D"];
+
+  q.options.forEach((opt, idx) => {
+    const btn = document.createElement("button");
+    btn.className = "option-btn" + (answered ? " answered" : "");
+    if (answered && idx === q.correct) btn.className += " correct";
+    if (answered && idx === answers[answers.length - 1].selected && idx !== q.correct) btn.className += " wrong";
+
+    btn.innerHTML = `<span class="letter">${letters[idx]}.</span><span>${opt}</span>`;
+    if (!answered) btn.onclick = () => selectAnswer(idx);
+    optionsEl.appendChild(btn);
+  });
+
+  document.getElementById("next-area").classList.toggle("hidden", !answered);
+  document.getElementById("next-btn").textContent = currentQ < questions.length - 1 ? "Next →" : "See Results";
+}
+
+function selectAnswer(idx) {
+  if (answered) return;
+  answered = true;
+  const isCorrect = idx === questions[currentQ].correct;
+  if (isCorrect) score++;
+  answers.push({ qId: questions[currentQ].id, selected: idx, correct: questions[currentQ].correct, isCorrect });
+  render();
+}
+
+function nextQuestion() {
+  if (currentQ < questions.length - 1) {
+    currentQ++;
+    answered = false;
+    render();
+  } else {
+    showResults();
+  }
+}
+
+function showResults() {
+  document.getElementById("quiz-screen").classList.add("hidden");
+  const rs = document.getElementById("results-screen");
+  rs.classList.remove("hidden");
+
+  const pct = Math.round((score / questions.length) * 100);
+  const pctEl = document.getElementById("results-pct");
+  pctEl.textContent = `${pct}%`;
+  pctEl.style.color = pct >= 80 ? "#22c55e" : pct >= 50 ? "#14b8a6" : "#ef4444";
+  document.getElementById("results-sub").textContent = `${score} out of ${questions.length} correct`;
+
+  const list = document.getElementById("results-list");
+  list.innerHTML = "";
+  answers.forEach((a, i) => {
+    const row = document.createElement("div");
+    row.className = "results-row";
+    const truncated = questions[i].options[a.selected].length > 50
+      ? questions[i].options[a.selected].substring(0, 50) + "..."
+      : questions[i].options[a.selected];
+    row.innerHTML = `
+      <span class="results-icon">${a.isCorrect ? "✓" : "✗"}</span>
+      <span class="results-text ${a.isCorrect ? "right-text" : "wrong-text"}">Q${a.qId}: ${a.isCorrect ? "Correct" : `You picked "${truncated}"`}</span>
+    `;
+    list.appendChild(row);
+  });
+}
+
+function restart() {
+  currentQ = 0;
+  score = 0;
+  answered = false;
+  answers = [];
+  document.getElementById("results-screen").classList.add("hidden");
+  document.getElementById("quiz-screen").classList.remove("hidden");
+  render();
+}
+
+render();
+</script>
+</body>
+</html>
