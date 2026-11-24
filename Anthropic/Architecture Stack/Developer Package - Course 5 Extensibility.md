@@ -17,7 +17,7 @@
   - [What Security and Platform Teams Actually Ask](#what-security-and-platform-teams-actually-ask)
   - [What the Lesson Leaves Out](#what-the-lesson-leaves-out)
   - [Exam Focus: MCP Connection Distinctions](#exam-focus-mcp-connection-distinctions)
-  - [Scenario Question: The Platform Team's Constraint](#scenario-questions-the-platform-teams-constraint)
+  - [Scenario Question: The Platform Team's Constraint](#scenario-question-the-platform-teams-constraint)
 - [Lesson 5.2: Approved-Server Governance and the MCP Allowlist](#lesson-52-approved-server-governance-and-the-mcp-allowlist)
   - [Defence in Depth: Where MCP Governance Sits](#defence-in-depth-where-mcp-governance-sits)
   - [Two Control Planes](#two-control-planes)
