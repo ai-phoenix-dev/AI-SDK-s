@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Model Context Protocol – Quiz</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700;800&family=Georgia&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    min-height: 100vh;
+    background: #0a0a0f;
+    color: #e8e6e1;
+    font-family: 'JetBrains Mono', 'Fira Code', monospace;
+    display: flex;
+    flex-direction: column;
+    padding: 32px 24px;
+  }
+
+  .container {
+    max-width: 680px;
+    width: 100%;
+    margin: 0 auto;
+  }
+
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 12px;
+  }
+
+  .label {
+    font-size: 11px;
+    letter-spacing: 4px;
+    text-transform: uppercase;
+    color: #8b5cf6;
+  }
+
+  .score-display {
+    font-size: 13px;
+    color: #6b7280;
+  }
+
+  .progress-bar {
+    height: 3px;
+    background: #1e1e2a;
+    position: relative;
+    margin-bottom: 40px;
+  }
+
+  .progress-fill {
+    position: absolute;
+    left: 0; top: 0;
+    height: 100%;
+    background: #8b5cf6;
+    transition: width 0.4s ease;
+  }
+
+  .q-number {
+    font-size: 13px;
+    color: #6b7280;
+    margin-bottom: 16px;
+  }
+
+  .question {
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.6;
+    margin-bottom: 32px;
+    font-family: Georgia, serif;
+    color: #f1f0ec;
+  }
+
+  .options {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .option-btn {
+    background: #111118;
+    border: 1.5px solid #1e1e2a;
+    color: #d1d5db;
+    padding: 14px 18px;
+    font-size: 14px;
+    font-family: 'JetBrains Mono', monospace;
+    text-align: left;
+    cursor: pointer;
+    transition: all 0.15s;
+    line-height: 1.5;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .option-btn:hover:not(.answered) {
+    border-color: #8b5cf6;
+    background: #15151f;
+  }
+
+  .option-btn .letter {
+    color: #6b7280;
+    font-size: 12px;
+    line-height: 21px;
+    flex-shrink: 0;
+    width: 20px;
+  }
+
+  .option-btn.correct {
+    background: #052e16;
+    border-color: #22c55e;
+    color: #bbf7d0;
+    cursor: default;
+  }
+
+  .option-btn.wrong {
+    background: #2a0a0a;
+    border-color: #ef4444;
+    color: #fca5a5;
+    cursor: default;
+  }
+
+  .option-btn.answered {
+    cursor: default;
+  }
+
+  .next-area {
+    margin-top: 24px;
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .btn {
+    background: #8b5cf6;
+    color: #0a0a0f;
+    border: none;
+    padding: 12px 28px;
+    font-size: 13px;
+    font-weight: 700;
+    font-family: 'JetBrains Mono', monospace;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: background 0.2s;
+  }
+
+  .btn:hover { background: #a78bfa; }
+
+  .btn.restart { padding: 14px 32px; font-size: 14px; }
+
+  .results-center {
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 80vh;
+  }
+
+  .results-score {
+    font-size: 72px;
+    font-weight: 800;
+    line-height: 1;
+    margin-bottom: 8px;
+  }
+
+  .results-sub {
+    font-size: 18px;
+    color: #9ca3af;
+    margin-bottom: 40px;
+  }
+
+  .results-list {
+    text-align: left;
+    width: 100%;
+    max-width: 600px;
+    margin-bottom: 32px;
+  }
+
+  .results-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px 0;
+    border-bottom: 1px solid #1e1e2a;
+  }
+
+  .results-icon { font-size: 18px; line-height: 24px; flex-shrink: 0; }
+  .results-text { font-size: 13px; line-height: 24px; }
+  .results-text.wrong-text { color: #ef4444; }
+  .results-text.right-text { color: #9ca3af; }
+
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+
+<div class="container" id="quiz-screen">
+  <div class="header">
+    <span class="label">Model Context Protocol</span>
+    <span class="score-display" id="score-display">0/0 correct</span>
+  </div>
+  <div class="progress-bar">
+    <div class="progress-fill" id="progress-fill" style="width: 0%"></div>
+  </div>
+  <div class="q-number" id="q-number"></div>
+  <h2 class="question" id="question-text"></h2>
+  <div class="options" id="options"></div>
+  <div class="next-area hidden" id="next-area">
+    <button class="btn" id="next-btn" onclick="nextQuestion()">Next →</button>
+  </div>
+</div>
+
+<div class="container results-center hidden" id="results-screen">
+  <div class="label" style="margin-bottom:16px">Quiz Complete</div>
+  <div class="results-score" id="results-pct"></div>
+  <div class="results-sub" id="results-sub"></div>
+  <div class="results-list" id="results-list"></div>
+  <button class="btn restart" onclick="restart()">Restart Quiz</button>
+</div>
+
+<script>
+const questions = [
+  {
+    id: 1,
+    question: "You're building an MCP client to connect your application to an MCP server. What are the two main components you need?",
+    options: [
+      "A frontend and a backend",
+      "A database and a web server",
+      "A REST API and a GraphQL endpoint",
+      "An MCP Client class and a Client Session"
+    ],
+    correct: 3
+  },
+  {
+    id: 2,
+    question: "You've created an MCP server and want to test your tools before connecting them to Claude. What's the best way to do this?",
+    options: [
+      "Testing isn't needed for tools, Claude can figure out how to use them",
+      "Connect to Claude immediately",
+      "Use the MCP Inspector in your browser",
+      "Test in production"
+    ],
+    correct: 2
+  },
+  {
+    id: 3,
+    question: "You're building a document system where users can type @document_name to reference files. What MCP feature is best for exposing the document contents?",
+    options: [
+      "Tools",
+      "Clients",
+      "Prompts",
+      "Resources"
+    ],
+    correct: 3
+  },
+  {
+    id: 4,
+    question: "Your MCP server and client need to communicate. What's the most common way they connect during development?",
+    options: [
+      "Through a database",
+      "Over the internet",
+      "Through standard input/output on the same machine",
+      "Using email"
+    ],
+    correct: 2
+  },
+  {
+    id: 5,
+    question: "You're building a chatbot that needs to access GitHub data. What is the main benefit of using MCP instead of writing your own GitHub integration?",
+    options: [
+      "MCP requires less memory",
+      "MCP handles the tool definitions and execution for you",
+      "MCP only works with GitHub",
+      "MCP makes your chatbot run faster"
+    ],
+    correct: 1
+  },
+  {
+    id: 6,
+    question: "You want to create a tool for your MCP server that reads document contents. Using the Python SDK, what's the easiest way to define this tool?",
+    options: [
+      "Write a complex JSON schema manually",
+      "Send an HTTP request",
+      "Use the @mcp.tool decorator on a function",
+      "Create a separate configuration file"
+    ],
+    correct: 2
+  },
+  {
+    id: 7,
+    question: "You want to provide users with a high-quality, pre-tested instruction for formatting documents. What MCP feature should you use?",
+    options: [
+      "Resources",
+      "Sessions",
+      "Tools",
+      "Prompts"
+    ],
+    correct: 3
+  }
+];
+
+let currentQ = 0;
+let score = 0;
+let answered = false;
+let answers = [];
+
+function render() {
+  const q = questions[currentQ];
+  document.getElementById("q-number").textContent = `Question ${currentQ + 1} of ${questions.length}`;
+  document.getElementById("question-text").textContent = q.question;
+  document.getElementById("score-display").textContent = `${score}/${currentQ + (answered ? 1 : 0)} correct`;
+  document.getElementById("progress-fill").style.width = `${((currentQ + (answered ? 1 : 0)) / questions.length) * 100}%`;
+
+  const optionsEl = document.getElementById("options");
+  optionsEl.innerHTML = "";
+  const letters = ["A", "B", "C", "D"];
+
+  q.options.forEach((opt, idx) => {
+    const btn = document.createElement("button");
+    btn.className = "option-btn" + (answered ? " answered" : "");
+    if (answered && idx === q.correct) btn.className += " correct";
+    if (answered && idx === answers[answers.length - 1].selected && idx !== q.correct) btn.className += " wrong";
+
+    btn.innerHTML = `<span class="letter">${letters[idx]}.</span><span>${opt}</span>`;
+    if (!answered) btn.onclick = () => selectAnswer(idx);
+    optionsEl.appendChild(btn);
+  });
+
+  document.getElementById("next-area").classList.toggle("hidden", !answered);
+  document.getElementById("next-btn").textContent = currentQ < questions.length - 1 ? "Next →" : "See Results";
+}
+
+function selectAnswer(idx) {
+  if (answered) return;
+  answered = true;
+  const isCorrect = idx === questions[currentQ].correct;
+  if (isCorrect) score++;
+  answers.push({ qId: questions[currentQ].id, selected: idx, correct: questions[currentQ].correct, isCorrect });
+  render();
+}
+
+function nextQuestion() {
+  if (currentQ < questions.length - 1) {
+    currentQ++;
+    answered = false;
+    render();
+  } else {
+    showResults();
+  }
+}
+
+function showResults() {
+  document.getElementById("quiz-screen").classList.add("hidden");
+  const rs = document.getElementById("results-screen");
+  rs.classList.remove("hidden");
+
+  const pct = Math.round((score / questions.length) * 100);
+  const pctEl = document.getElementById("results-pct");
+  pctEl.textContent = `${pct}%`;
+  pctEl.style.color = pct >= 80 ? "#22c55e" : pct >= 50 ? "#8b5cf6" : "#ef4444";
+  document.getElementById("results-sub").textContent = `${score} out of ${questions.length} correct`;
+
+  const list = document.getElementById("results-list");
+  list.innerHTML = "";
+  answers.forEach((a, i) => {
+    const row = document.createElement("div");
+    row.className = "results-row";
+    const truncated = questions[i].options[a.selected].length > 50
+      ? questions[i].options[a.selected].substring(0, 50) + "..."
+      : questions[i].options[a.selected];
+    row.innerHTML = `
+      <span class="results-icon">${a.isCorrect ? "✓" : "✗"}</span>
+      <span class="results-text ${a.isCorrect ? "right-text" : "wrong-text"}">Q${a.qId}: ${a.isCorrect ? "Correct" : `You picked "${truncated}"`}</span>
+    `;
+    list.appendChild(row);
+  });
+}
+
+function restart() {
+  currentQ = 0;
+  score = 0;
+  answered = false;
+  answers = [];
+  document.getElementById("results-screen").classList.add("hidden");
+  document.getElementById("quiz-screen").classList.remove("hidden");
+  render();
+}
+
+render();
+</script>
+</body>
+</html>
